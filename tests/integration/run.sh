@@ -3,7 +3,7 @@
 # README.md in this folder for what it proves and what it does not.
 #
 # Usage, from the repository root: bash tests/integration/run.sh
-# Needs bash, curl, a running Docker Engine 26 or newer (for volume-subpath
+# Needs bash, curl 7.84 or newer, a running Docker Engine 26 or newer (for volume-subpath
 # mounts), and terraform on the PATH or TERRAFORM=<path to terraform>.
 set -uo pipefail
 
@@ -122,7 +122,19 @@ secret_mount="type=volume,source=wpitest-run,target=/run/secrets/wordpress,volum
 docker run -d --name wpitest-wp --network wpitest -p 127.0.0.1:18080:80 \
   --env-file "$(native "$work/wordpress.env")" --mount "$secret_mount" \
   --volume wpitest-html:/var/www/html "$image" >/dev/null
-home() { curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: origin.webschool.example' "http://127.0.0.1:$1/"; }
+# Each prints the status code and the Location header of one request.
+# with_host <host> <port> <path>: as through CloudFront and the ALB, which
+# add X-Forwarded-Proto and X-Forwarded-For, with the given Host.
+with_host() {
+  curl -s -o /dev/null -w '%{http_code} %header{location}' -H "Host: $1" \
+    -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 203.0.113.7, 130.176.0.1' "http://127.0.0.1:$2$3"
+}
+# via_alb <port> <path>: CloudFront forwards the viewer's Host, the apex.
+via_alb() { with_host webschool.example "$1" "$2"; }
+# on_instance <port> <path>: from the instance itself, as through a Session
+# Manager tunnel or the ALB's health check: no X-Forwarded headers.
+on_instance() { curl -s -o /dev/null -w '%{http_code} %header{location}' "http://127.0.0.1:$1$2"; }
+home() { via_alb "$1" /; }
 wait_for() { for i in $(seq 1 60); do case "$(home "$1")" in 000*) sleep 3 ;; *) return ;; esac; done; }
 wait_for 18080
 installer="302 https://webschool.example/wp-admin/install.php"
@@ -152,6 +164,7 @@ echo "== Password rotation without a restart"
 new_password="$(random)"
 sql "ALTER USER 'wpadmin'@'%' IDENTIFIED BY '$new_password'"
 check "with the old password file, WordPress fails" "$(home 18080)" "500 "
+check "the ALB's health check file still answers while the database fails" "$(on_instance 18080 /license.txt)" "200 "
 write_db_secret "{\"username\":\"wpadmin\",\"password\":\"$new_password\"}"
 check "the secrets script writes the new password" "$(secrets)" "ok"
 check "WordPress works again" "$(home 18080)" "$installer"
@@ -184,6 +197,32 @@ bad_fetch "the password is missing"
 check "WordPress still works after the bad fetches" "$(home 18080)" "$installer"
 write_db_secret "{\"username\":\"wpadmin\",\"password\":\"$new_password\"}"
 check "a good fetch works again" "$(secrets)" "ok"
+
+echo "== The installer answers only on the instance"
+check "through the ALB, the installer is refused (HTTP 403)" "$(via_alb 18080 /wp-admin/install.php)" "403 "
+check "through the ALB, an encoded path to the installer is refused too" "$(via_alb 18080 /wp-admin/install%2ephp)" "403 "
+check "on the instance, the installer answers" "$(on_instance 18080 /wp-admin/install.php)" "200 "
+admin_password="$(random)"
+installed="$(curl -s -o "$(native "$work/install.html")" -w '%{http_code}' \
+  --data-urlencode 'weblog_title=Web School test' --data-urlencode 'user_name=admin' \
+  --data-urlencode "admin_password=$admin_password" --data-urlencode "admin_password2=$admin_password" \
+  --data-urlencode 'admin_email=admin@webschool.example' --data 'blog_public=0' \
+  'http://127.0.0.1:18080/wp-admin/install.php?step=2')"
+check "on the instance, WordPress installs" "$installed $(grep -c 'Success!' "$work/install.html")" "200 1"
+check "through the ALB, the home page now answers" "$(home 18080)" "200 "
+
+echo "== Redirects keep the Host that reaches WordPress"
+# Pretty permalinks, as an admin would set them under Settings, Permalinks:
+# the structure, and the image's rewrite rules back in .htaccess. The
+# installer left them out, because its own test request to the site's
+# address cannot reach webschool.example from here.
+sql "UPDATE wordpress.wp_options SET option_value = '/%postname%/' WHERE option_name = 'permalink_structure'; DELETE FROM wordpress.wp_options WHERE option_name = 'rewrite_rules'"
+docker exec -u www-data wpitest-wp cp /usr/src/wordpress/.htaccess /var/www/html/.htaccess
+check "control: with the origin name as the Host, WordPress redirects visitors to origin.<domain>" \
+  "$(with_host origin.webschool.example 18080 /hello-world)" "301 https://origin.webschool.example/hello-world/"
+check "with the viewer's Host, WordPress adds the slash on the site" "$(via_alb 18080 /hello-world)" "301 https://webschool.example/hello-world/"
+check "with the viewer's Host, WordPress redirects a short link to the site" "$(via_alb 18080 '/?p=1')" "301 https://webschool.example/hello-world/"
+check "with the viewer's Host, Apache adds a folder's slash on the site" "$(via_alb 18080 /wp-admin)" "301 http://webschool.example/wp-admin/"
 
 echo
 echo "RESULT: $fails failure(s)"

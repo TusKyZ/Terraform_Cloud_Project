@@ -125,9 +125,12 @@ run "every_origin_request_carries_the_secret_header" {
 }
 
 # WordPress pages are personal once someone logs in, so they are not cached.
-# The viewer's Host header stays out: the ALB's certificate and WordPress's
-# settings expect the origin name.
-run "pages_are_not_cached_and_the_host_header_is_not_forwarded" {
+# They reach WordPress with the viewer's Host header: WordPress and Apache
+# build redirects on the Host they receive, so with the origin name as the
+# Host, a visitor would be sent to origin.<domain>, which only CloudFront can
+# reach. The ALB's certificate still passes: CloudFront accepts an origin
+# certificate that matches the origin's domain name or the forwarded Host.
+run "pages_are_not_cached_and_reach_wordpress_with_the_viewers_host" {
   command = plan
 
   module {
@@ -137,17 +140,17 @@ run "pages_are_not_cached_and_the_host_header_is_not_forwarded" {
   assert {
     condition = (
       data.aws_cloudfront_cache_policy.caching_disabled.name == "Managed-CachingDisabled" &&
-      data.aws_cloudfront_origin_request_policy.all_viewer_except_host.name == "Managed-AllViewerExceptHostHeader"
+      data.aws_cloudfront_origin_request_policy.all_viewer.name == "Managed-AllViewer"
     )
-    error_message = "The module must look up AWS's managed CachingDisabled and AllViewerExceptHostHeader policies."
+    error_message = "The module must look up AWS's managed CachingDisabled and AllViewer policies."
   }
 
   assert {
     condition = (
       aws_cloudfront_distribution.this.default_cache_behavior[0].cache_policy_id == data.aws_cloudfront_cache_policy.caching_disabled.id &&
-      aws_cloudfront_distribution.this.default_cache_behavior[0].origin_request_policy_id == data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
+      aws_cloudfront_distribution.this.default_cache_behavior[0].origin_request_policy_id == data.aws_cloudfront_origin_request_policy.all_viewer.id
     )
-    error_message = "The default behaviour must not cache, and must forward everything but the Host header."
+    error_message = "The default behaviour must not cache, and must forward every viewer header, the Host included."
   }
 
   # Logins, comments and the admin need every method.

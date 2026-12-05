@@ -1,6 +1,7 @@
-Initial commit, captured 2026-10-30 06:09 UTC, Git Bash on Windows 11, with a read-only AWS profile
+After the December 2026 fixes, captured 2026-12-05 02:26 UTC, Git Bash on Windows 11, with a read-only AWS profile
 $ terraform plan -out=tfplan
 $ terraform show -no-color tfplan
+
 
 Terraform used the selected providers to generate the following execution
 plan. Resource actions are indicated with the following symbols:
@@ -33,7 +34,7 @@ Terraform will perform the following actions:
       + desync_mitigation_mode                                       = "defensive"
       + dns_name                                                     = (known after apply)
       + drop_invalid_header_fields                                   = true
-      + enable_deletion_protection                                   = true
+      + enable_deletion_protection                                   = false
       + enable_http2                                                 = true
       + enable_prefix_for_ipv6_source_nat                            = (known after apply)
       + enable_tls_version_and_cipher_suite_headers                  = false
@@ -186,8 +187,8 @@ Terraform will perform the following actions:
           + enabled             = true
           + healthy_threshold   = 3
           + interval            = 30
-          + matcher             = "200-399"
-          + path                = "/"
+          + matcher             = "200"
+          + path                = "/license.txt"
           + port                = "traffic-port"
           + protocol            = "HTTP"
           + timeout             = (known after apply)
@@ -311,7 +312,7 @@ Terraform will perform the following actions:
           + default_ttl                = (known after apply)
           + max_ttl                    = (known after apply)
           + min_ttl                    = 0
-          + origin_request_policy_id   = "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+          + origin_request_policy_id   = "216adef6-5c7f-47e4-b989-5492eafa07d3"
           + response_headers_policy_id = "67f7725c-6f97-4210-82d7-5512b31e9d03"
           + target_origin_id           = "alb"
           + trusted_key_groups         = (known after apply)
@@ -750,7 +751,7 @@ Terraform will perform the following actions:
       + arn             = (known after apply)
       + default_version = (known after apply)
       + id              = (known after apply)
-      + image_id        = "ami-0f3075e9fb2cc441c"
+      + image_id        = "ami-0f7e0e49625617072"
       + instance_type   = "t3.small"
       + latest_version  = (known after apply)
       + name            = "web-school-prod-app-lt"
@@ -901,7 +902,7 @@ Terraform will perform the following actions:
       + db_subnet_group_name                  = "web-school-prod-db-subnets"
       + dedicated_log_volume                  = false
       + delete_automated_backups              = true
-      + deletion_protection                   = true
+      + deletion_protection                   = false
       + domain_fqdn                           = (known after apply)
       + enabled_cloudwatch_logs_exports       = [
           + "error",
@@ -944,7 +945,7 @@ Terraform will perform the following actions:
       + replica_mode                          = (known after apply)
       + replicas                              = (known after apply)
       + resource_id                           = (known after apply)
-      + skip_final_snapshot                   = false
+      + skip_final_snapshot                   = true
       + snapshot_identifier                   = (known after apply)
       + status                                = (known after apply)
       + storage_encrypted                     = true

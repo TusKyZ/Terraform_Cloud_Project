@@ -1,21 +1,25 @@
-# Web School Project · Design and test report
+# Web School Project · Design, plan and test report
 
-**Author:** Tut Srikanlayanabuth · October 2026
+**Author:** Tut Srikanlayanabuth · October 2026, revised December 2026
 
 ## Summary
 
 **What was built.** Terraform that provisions a WordPress site for school websites on AWS, in the Asia Pacific (Jakarta) Region, ap-southeast-3. Visitors reach the site through Amazon CloudFront over HTTPS. CloudFront forwards to an Application Load Balancer (ALB) over HTTPS, the ALB forwards to WordPress on Amazon EC2 instances in private subnets, and WordPress stores its data in a Multi-AZ Amazon RDS for MySQL database that only those instances can reach, over TLS. The instances run the official WordPress Docker image in an Auto Scaling group of 1 to 4 instances, which adds an instance when their average CPU stays above 80% for 30 minutes and removes one when it stays below 40% for 30 minutes. The code is a root module that wires together seven modules: network, security, dns, database, alb, compute and cdn.
 
-**How it was tested.** Nothing was deployed: the stack was tested without creating any AWS resources. The evidence, all in `docs/evidence/`, comes in four levels:
+**What this report covers: the plan.** The deliverable is the Terraform configuration and its plan, not a running site. The stack was planned against a real AWS account, 74 resources in seven modules and the root (section 7.1, Level 3), but not applied. Applying needs a registered domain, because ACM validates the certificates through the domain's DNS, and registering one through Route 53 failed on 5 December 2026 with an error that refers it to AWS Support. Everything else is ready: once a domain is available, the README's Deploy section gives every step.
+
+**How it was tested.** No test creates AWS resources. The evidence, all in `docs/evidence/`, comes in four levels:
 
 1. Static checks: `terraform fmt`, `terraform validate`, TFLint and checkov.
-2. 131 plan-time tests (`terraform test` against a mock AWS provider), at least one for every requirement in section 8, and a Node test of the CloudFront Function that redirects www to the apex.
+2. 132 plan-time tests (`terraform test` against a mock AWS provider), at least one for every requirement in section 8, and a Node test of the CloudFront Function that redirects www to the apex.
 3. A real `terraform plan` against AWS with read-only credentials: 74 resources to add, no errors.
-4. A local Docker test of the instances' startup script against MySQL 8.4 with TLS required: 42 checks.
+4. A local Docker test of the instances' startup script against MySQL 8.4 with TLS required: 52 checks.
 
-Every test passes. checkov reports 16 findings, each kept on purpose and explained in section 7.2.
+Every test passes. checkov reports 18 findings, each kept on purpose and explained in section 7.2.
 
 **What is out of scope.** AWS WAF, shared storage for media uploads, access and flow logs, DNSSEC and remote state are listed as next steps in section 9, with WAF first. Tests that need a running deployment, such as a real scale-out under load, are listed in the test plan as "Not executed: not deployed".
+
+**Changes after review.** Section 10 lists four fixes made after a review in December 2026, each with a test that failed first, and two findings that were weighed and left as they were.
 
 ## 1. Terraform files
 
@@ -59,7 +63,7 @@ The request path, step by step:
 
 1. A visitor opens `https://webschool.example`. Route 53 answers with alias records (A and AAAA) for the apex and `www` that point at the CloudFront distribution.
 2. CloudFront accepts HTTPS only (plain HTTP is redirected) with the site's certificate from us-east-1. A request for `www` gets a permanent redirect to the same path on the apex. Theme, plugin and core files (`/wp-content/*`, `/wp-includes/*`) are served from the edge cache; pages are not cached.
-3. CloudFront connects to the ALB at `origin.webschool.example` over HTTPS, and adds a secret `X-Origin-Verify` header to every request. The ALB's security group admits only CloudFront's addresses.
+3. CloudFront connects to the ALB at `origin.webschool.example` over HTTPS, and adds a secret `X-Origin-Verify` header to every request. Page requests keep the visitor's Host, `webschool.example`, so WordPress builds its redirects on the site's address. The ALB's security group admits only CloudFront's addresses.
 4. The ALB's only listener is HTTPS on port 443. A request with the right header is forwarded to the WordPress instances; any other request gets a fixed 403.
 5. The ALB forwards over HTTP on port 80 inside the VPC to the instances in the private app subnets of two Availability Zones.
 6. WordPress connects to RDS for MySQL on port 3306 over TLS. The database and its standby sit in DB subnets with no route to the internet.
@@ -102,14 +106,14 @@ Combines all the modules that build the Web School Project.
 Holds the input values for all modules. None of them is secret: the secrets come from Secrets Manager and Terraform-generated values.
 
 ```hcl
-alb_deletion_protection = true # false only for a throwaway deploy
+alb_deletion_protection = false # short-lived deploy: one terraform destroy removes everything; true for production
 app_subnet_cidrs        = ["10.0.11.0/24", "10.0.12.0/24"]
 aws_region              = "ap-southeast-3" # Jakarta: closest to the schools' visitors, and the database, servers and backups stay in Indonesia
 azs                     = ["ap-southeast-3a", "ap-southeast-3b"]
-db_deletion_protection  = true  # false only for a throwaway deploy
-db_skip_final_snapshot  = false # true only for a throwaway deploy
+db_deletion_protection  = false # short-lived deploy; true for production
+db_skip_final_snapshot  = true  # short-lived deploy: no snapshot left behind; false for production
 db_subnet_cidrs         = ["10.0.21.0/24", "10.0.22.0/24"]
-domain_name             = "webschool.example" # placeholder: set the school's real domain before applying
+domain_name             = "webschool.example" # placeholder: set a domain you control before applying (README, Deploy)
 environment             = "prod"
 owner                   = "Example School Group"
 project                 = "web-school"
@@ -353,9 +357,10 @@ The stack creates no other role: the ALB and CloudFront need none, and RDS creat
 | Encryption at rest | RDS storage and the instances' root volumes are encrypted, as are both secrets (AWS managed keys) and the database's error log (CloudWatch Logs encrypts by default) | Data on disk and in backups is unreadable without the keys. |
 | Security headers | AWS's managed security headers policy on every response: HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`. WordPress's own value wins for every header except `X-Content-Type-Options`, which is always set. | Browser-side protection against downgrade, MIME sniffing and clickjacking, at no cost. |
 | WordPress cannot change its own code | `DISALLOW_FILE_MODS` and `AUTOMATIC_UPDATER_DISABLED` | Every instance runs exactly the pinned image's code, and a stolen admin login cannot upload PHP through the plugin installer. Updates come with a new image tag. |
+| Installer only on the instance | WordPress's settings refuse `/wp-admin/install.php` (HTTP 403) to every request that carries `X-Forwarded-Proto`, which the ALB adds to every request it forwards. The operator runs the installer through a Session Manager tunnel to an instance. | Whoever finishes the installer first creates the admin account, and bots find new sites through the public Certificate Transparency logs within minutes of their certificate. The check runs in PHP on the path that Apache resolved, so an encoded path cannot get around it. |
 | Pinned image | The image tag must be a full version such as `7.1.3-php8.3-apache`; `latest` and floating tags are rejected | Every instance runs the same WordPress, PHP and Apache. |
 | Invalid headers dropped | `drop_invalid_header_fields = true` on the ALB | Malformed headers never reach WordPress. |
-| Protection from deletion | Deletion protection on the ALB and the database, and a final snapshot when the database is deleted | A mistaken `terraform destroy` cannot remove them. |
+| Protection from deletion | Deletion protection on the ALB and the database, and a final snapshot when the database is deleted: the modules' defaults, and the values for production. The committed `terraform.tfvars` turns all three off for a short-lived deploy. | In production, a mistaken `terraform destroy` cannot remove them. A demonstration deploy must come down in one `terraform destroy` and leave nothing behind. |
 
 ### 5.5 Configuration of each part
 
@@ -379,7 +384,7 @@ The stack creates no other role: the ALB and CloudFront need none, and RDS creat
 
 | Setting | Value | Why |
 |---|---|---|
-| Pages (default behaviour) | not cached (`Managed-CachingDisabled`); all methods; viewer headers, cookies and query strings forwarded, except Host | Pages change for logged-in users. If CloudFront forwarded the visitor's Host, it would check the ALB's certificate against the visitor's domain, which that certificate does not cover, and the request would fail. |
+| Pages (default behaviour) | not cached (`Managed-CachingDisabled`); all methods; every viewer header, the Host included, and all cookies and query strings forwarded (`Managed-AllViewer`) | Pages change for logged-in users. WordPress and Apache build redirects on the Host they receive, such as the one that adds a missing trailing slash; with the origin name as the Host, a visitor would be sent to `origin.<domain>`, which only CloudFront can reach. The ALB's certificate still passes, because CloudFront accepts an origin certificate that matches either the origin's domain name or the forwarded Host. |
 | `/wp-content/*`, `/wp-includes/*` | cached 24 hours by default (1 year at most), compressed, GET and HEAD only; cache key includes only the `ver` query string | WordPress adds `?ver=<version>` to its CSS and JavaScript, so a new version gets new URLs at the edge and in browsers. Only `ver`, so extra parameters cannot bypass the cache. |
 | www | a CloudFront Function on page requests answers `www.<domain>` with a 301 to the same path and query on the apex | WordPress builds every link, font and script on the apex. On www, browsers would block the apex's fonts and the module scripts of interactive blocks such as the mobile menu, because Apache sends no CORS headers. The domain comes from Terraform, so the function cannot redirect anywhere else. |
 | Price class | `PriceClass_200` | Includes edge locations in Indonesia and Asia, without the most expensive regions. |
@@ -388,7 +393,7 @@ The stack creates no other role: the ALB and CloudFront need none, and RDS creat
 
 | Setting | Value | Why |
 |---|---|---|
-| Target group | HTTP 80; health check on `/` accepting 200-399; 30 seconds of draining | WordPress answers `/` with a redirect before it is installed, and when the request's host name is not the site's, as in the ALB's health check, so `200` alone would mark healthy instances as failing. WordPress requests finish in seconds; the default 300-second draining would slow every scale-in. |
+| Target group | HTTP 80; health check on `/license.txt` accepting only 200; 30 seconds of draining | Every WordPress release ships `license.txt`, and Apache serves it without PHP or the database, so the check asks only whether the web server is up. A check on a page would fail on every instance during a database outage, such as a Multi-AZ failover, and the group would replace them all: that cannot fix the database, makes the outage longer and loses the uploads kept on the instances. WordPress requests finish in seconds; the default 300-second draining would slow every scale-in. |
 
 **Compute**
 
@@ -397,7 +402,7 @@ The stack creates no other role: the ALB and CloudFront need none, and RDS creat
 | AMI | latest Amazon Linux 2023 (x86_64), from AWS's public SSM parameter; `ami_id` pins one | A new AMI rolls out at the next apply, which keeps the instances patched. |
 | Instance | t3.small, 20 GB encrypted gp3 root volume, no public IP, no key pair | Room for Docker and the image; access through Session Manager only. |
 | Startup | `user_data` installs Docker and has systemd run the official WordPress image from ECR Public (`public.ecr.aws/docker/library/wordpress:7.1.3-php8.3-apache`) | ECR Public mirrors Docker's official image with the same digest, without Docker Hub's limit of 100 anonymous pulls per 6 hours, which all instances behind one NAT gateway would share. |
-| WordPress settings | `WP_HOME` and `WP_SITEURL` set to `https://<domain>` | WordPress sees the Host `origin.<domain>`, and must build links on the public address. |
+| WordPress settings | `WP_HOME` and `WP_SITEURL` set to `https://<domain>`; the installer refused to requests through the ALB (5.4) | WordPress builds its links on the public address whatever Host a request carries, such as a Session Manager tunnel's. |
 | Rollout | the group launches the launch template's latest version; an instance refresh starts new instances and waits for them to be healthy before stopping old ones (min 100%, max 200% healthy) | A new AMI, image tag or startup script rolls out with no drop in capacity. |
 | Tags | the provider's default tags, copied onto the instances, their volumes and the group | Default tags do not reach what an Auto Scaling group launches. |
 
@@ -429,18 +434,18 @@ The stack creates no other role: the ALB and CloudFront need none, and RDS creat
 | Inputs named after the outputs passed into them | root `main.tf` | Swapping two look-alike subnet lists would plan without errors; matching names make a swap visible. |
 | Pinned versions | Terraform 1.11 or newer; hashicorp/aws `~> 6.0` and hashicorp/random `~> 3.7` in the root; minimums only in the modules; `.terraform.lock.hcl` pins the exact versions with checksums | Every machine runs the same providers, and an upgrade is a deliberate change. This follows HashiCorp's guidance for root and child modules. |
 | Default tags | provider `default_tags`: Project, Environment, Owner, ManagedBy; copied onto the Auto Scaling group, its instances and volumes | Cost tracking and ownership for every resource. |
-| Remote state, written but switched off | `backend.tf`: S3 backend with encryption and S3-native locking, commented out | The plan credentials are read-only and cannot write state or a lock file. To switch: create the bucket, uncomment the block, run `terraform init -migrate-state`. |
+| Remote state, written but switched off | `backend.tf`: S3 backend with encryption and S3-native locking, commented out | The plan credentials are read-only and cannot write state or a lock file, and a short-lived deploy by one person needs no shared state: the state file stays on the machine that deployed until the stack is destroyed. For a team or production: create the bucket, uncomment the block, run `terraform init -migrate-state`. |
 | No secrets in code, variables or the plan | secrets come from RDS, Secrets Manager and Terraform-generated values; `terraform.tfvars` holds only non-secret values; secret variables are marked `sensitive` | The plan in `docs/evidence/plan.txt` shows secrets only as "(sensitive value)" or "(write-only attribute)". |
 | Validated inputs | CIDR blocks, Availability Zones, domain name, image tag, AMI ID, group sizes, CPU thresholds, origin secret, certificate Region | Mistakes fail at plan time with a clear message, instead of at apply. |
 | Safe replacement | `create_before_destroy` on security groups, certificates, the target group and the parameter group, with name prefixes where AWS needs unique names | AWS refuses to delete each of these while it is in use, so the replacement must exist first. |
 | Drift removed | routes and network ACL rules inline; the default security group and network ACL emptied | A rule added by hand shows in the next plan and is removed by the next apply. |
-| Checks on every change | `terraform fmt`, `terraform validate`, TFLint (all rules, plus the AWS ruleset), checkov, 131 plan-time tests, the Node test and the Docker test | Outputs in `docs/evidence/`. |
+| Checks on every change | `terraform fmt`, `terraform validate`, TFLint (all rules, plus the AWS ruleset), checkov, 132 plan-time tests, the Node test and the Docker test | Outputs in `docs/evidence/`. |
 | Documentation with the code | a README for the repository and each module, with a reference that terraform-docs generates from the code | The reference cannot drift from the variables and outputs. |
 | Line endings | `.gitattributes` forces LF for every file | A startup script with Windows line endings fails at boot. |
 
 ## 7. Test plan and results
 
-The tests check that the stack works and that it is secure. They come in five levels, from cheapest to most real. Results: **Pass**; **Executed locally (Docker), not on AWS**; **Executed locally (Node), not on the edge**; and **Not executed: not deployed**. All evidence is in `docs/evidence/` and was captured from the code in this repository's initial commit. Each file starts with the command that produced it, except `integration-test.txt`, which starts with the run's date and the digests of the images it used.
+The tests check that the stack works and that it is secure. They come in five levels, from cheapest to most real. Results: **Pass**; **Executed locally (Docker), not on AWS**; **Executed locally (Node), not on the edge**; and **Not executed: not deployed**. All evidence is in `docs/evidence/` and was captured on 5 December 2026, from the code with the changes in section 10. Each file starts with the command that produced it, except `integration-test.txt`, which starts with the run's date and the digests of the images it used.
 
 ### 7.1 Test plan and results
 
@@ -451,9 +456,9 @@ The tests check that the stack works and that it is secure. They come in five le
 | S1 | Code is formatted | `terraform fmt -check -recursive` | no file to change | Pass | fmt.txt |
 | S2 | Configuration is valid | `terraform validate` | valid | Pass | validate.txt |
 | S3 | Lint | TFLint 0.64.0, all rules, AWS ruleset 0.49.0 | no issues | Pass | tflint.txt |
-| S4 | Security scan | checkov 3.3.30 | no finding without a reason | Pass: 128 passed; 16 findings kept and 9 checks skipped, each explained in 7.2 | checkov.txt |
+| S4 | Security scan | checkov 3.3.30 | no finding without a reason | Pass: 126 passed; 18 findings kept and 9 checks skipped, each explained in 7.2 | checkov.txt |
 
-**Level 2: plan-time tests.** `terraform test` plans each module, and the root with `terraform.tfvars`, against a mock AWS provider: 131 test runs in `tests/*.tftest.hcl`, all passing (evidence: terraform-test.txt). Appendix A lists the runs behind each ID.
+**Level 2: plan-time tests.** `terraform test` plans each module, and the root with `terraform.tfvars`, against a mock AWS provider: 132 test runs in `tests/*.tftest.hcl`, all passing (evidence: terraform-test.txt). Appendix A lists the runs behind each ID.
 
 | ID | Requirement | Method (test file, runs) | Expected | Result |
 |---|---|---|---|---|
@@ -471,22 +476,22 @@ The tests check that the stack works and that it is secure. They come in five le
 | T12 | ALB placement and hardening | alb, 4 | internet-facing in both public subnets; invalid headers dropped; deletion protection; one subnet rejected | Pass |
 | T13 | ALB serves HTTPS only | alb, 1 | one listener, HTTPS 443, the TLS 1.3 and 1.2 policy, default fixed 403 | Pass |
 | T14 | Only our CloudFront reaches WordPress | alb 3, cdn 3 | the rule forwards only with the origin secret; CloudFront sends it on every origin request; secrets with wildcards or under 32 characters rejected | Pass |
-| T15 | Target group and origin name | alb, 3 | HTTP 80, health check on `/` accepting 200-399; `origin.<domain>` points at the ALB | Pass |
+| T15 | Target group and origin name | alb, 3 | HTTP 80, health check on `/license.txt` accepting only 200; `origin.<domain>` points at the ALB | Pass |
 | T16 | IAM least privilege | compute, 4 | only EC2 can assume the role; Session Manager policy; `GetSecretValue` on exactly the two secrets; instances use the profile | Pass |
 | T17 | WordPress keys out of the plan and state | compute, 1 | eight keys from ephemeral passwords through the write-only argument | Pass |
 | T18 | Launch template | compute, 7 | latest Amazon Linux 2023 or a pinned AMI; t3.small; no key pair; no public IP; only the app group; encrypted 20 GB gp3; tags; a bad AMI ID rejected | Pass |
 | T19 | IMDSv2 with hop limit 1 | compute, 1 | tokens required, hop limit 1 | Pass |
-| T20 | Startup script | compute, 5 | the pinned image on port 80; secrets only through files; never `set -x` or the host network; refresh every minute; site address and TLS to the database; no file changes | Pass |
+| T20 | Startup script | compute, 6 | the pinned image on port 80; secrets only through files; never `set -x` or the host network; refresh every minute; site address and TLS to the database; no file changes; the installer refused to requests through the ALB | Pass |
 | T21 | Pinned image tag | compute, 5 | full version tag accepted; `latest`, no tag, a floating version and the FPM variant rejected | Pass |
 | T22 | Auto Scaling group of 1 to 4 | compute, 8 | min 1, max 4, both app subnets, ELB health checks, rolling refresh 100%/200%, tags; min above max, max 0 and one subnet rejected | Pass |
 | T23 | Scale up above 80% for 30 minutes | compute, 2 | alarm on average CPU > 80 for 6 x 300 s triggers a policy that adds 1 instance | Pass |
 | T24 | Scale down below 40% for 30 minutes | compute, 2 | alarm on average CPU < 40 for 6 x 300 s triggers a policy that removes 1 instance | Pass |
 | T25 | Scaling inputs validated | compute, 4 | a threshold over 100, a negative one, and a scale-in threshold not below scale-out rejected | Pass |
 | T26 | CloudFront serves HTTPS | cdn, 4 | apex and www; HTTP redirected; `TLSv1.2_2021` with SNI; origin over HTTPS only with TLS 1.2; a certificate outside us-east-1 rejected | Pass |
-| T27 | CloudFront caching and headers | cdn, 4 | pages not cached and Host not forwarded; static files cached with only `ver` in the key; security headers on every behaviour | Pass |
+| T27 | CloudFront caching and headers | cdn, 4 | pages not cached, with every viewer header forwarded, the Host included; static files cached with only `ver` in the key; security headers on every behaviour | Pass |
 | T28 | Site records | cdn, 3 | A and AAAA aliases for the apex and www, with `evaluate_target_health = false` | Pass |
 | T29 | www redirect wiring | cdn, 1 | a published `cloudfront-js-2.0` function, on page requests only, before the cache | Pass |
-| T30 | Root wiring and safe values | root, 7 | each module gets the right values; `terraform.tfvars` keeps deletion protection and the final snapshot on; origin secret of 32 letters and digits | Pass |
+| T30 | Root wiring and short-lived values | root, 7 | each module gets the right values; `terraform.tfvars` turns deletion protection and the final snapshot off, for a short-lived deploy; origin secret of 32 letters and digits | Pass |
 | T31 | Root outputs | root, 1 | each of the eight outputs shows the right value | Pass |
 
 **Level 3: the real plan.** `terraform plan` against AWS with credentials that have only the ReadOnlyAccess policy (evidence: plan.txt).
@@ -501,6 +506,20 @@ The tests check that the stack works and that it is secure. They come in five le
 
 Because the plan hides the CloudFront origin and the ALB rule condition, their settings (HTTPS only, TLS 1.2, the header name) are covered by T13, T14 and T26.
 
+What the plan creates, by module. The plan reads the account (Availability Zones, the latest Amazon Linux 2023 AMI, AWS-managed policies and the CloudFront prefix list) and changes nothing in it.
+
+| Module | Resources | What they are |
+|---|---|---|
+| network | 24 | the VPC and its internet gateway; 6 subnets, public, app and data in each of 2 Availability Zones; 4 route tables and 6 associations; 2 NAT gateways with their Elastic IPs; the VPC's default security group and network ACL, taken over and left with no rules |
+| security | 12 | 3 security groups (ALB, app, database) and their 6 rules; 3 network ACLs, one per subnet tier |
+| dns | 8 | the hosted zone; 2 ACM certificates, in us-east-1 for CloudFront and in ap-southeast-3 for the ALB; 3 DNS validation records and 2 certificate validations |
+| database | 5 | the Multi-AZ MySQL instance, its subnet group and parameter group, the error log group, and the weekly rotation of its password |
+| alb | 5 | the ALB, its HTTPS listener, the rule that checks the origin secret, the target group, and the `origin.<domain>` record |
+| compute | 12 | the launch template and the Auto Scaling group; 2 scaling policies and their 2 CPU alarms; the instance role, its instance profile, its inline policy and the Session Manager policy attachment; the WordPress keys secret and its version |
+| cdn | 7 | the CloudFront distribution, the cache policy for static files, the www redirect function, and A and AAAA records for the apex and www |
+| root | 1 | the origin secret (`random_password`) |
+| **Total** | **74** | |
+
 **Level 4: local tests of code that runs outside Terraform**
 
 | ID | Requirement | Method | Expected | Result | Evidence |
@@ -510,8 +529,10 @@ Because the plan hides the CloudFront origin and the ALB rule condition, their s
 | D2 | Secrets reach WordPress only as protected files | Docker, 5 checks | 10 files owned by the web server user with mode 0400; that user can read them and no other can; the folder is read-only in the container; no secret value in the container's environment | Executed locally (Docker), not on AWS | integration-test.txt |
 | D3 | TLS to the database is required | Docker: MySQL 8.4 with `require_secure_transport=ON`, 4 checks | WordPress connects over TLS; the same WordPress without the TLS flag is refused (HTTP 500) | Executed locally (Docker), not on AWS | integration-test.txt |
 | D4 | WordPress settings | Docker, 1 check | the settings are valid PHP with the site address, TLS and no file changes | Executed locally (Docker), not on AWS | integration-test.txt |
-| D5 | Password rotation without a restart | Docker, 4 checks | after the password changes WordPress fails, the script writes the new one, and WordPress works again without a container restart | Executed locally (Docker), not on AWS | integration-test.txt |
+| D5 | Password rotation without a restart | Docker, 5 checks | after the password changes WordPress fails while the ALB's health check file still answers, the script writes the new password, and WordPress works again without a container restart | Executed locally (Docker), not on AWS | integration-test.txt |
 | D6 | A bad secret fetch keeps the site up | Docker, 23 checks | for 7 kinds of bad fetch (CLI fails; prints nothing, null or None; password null, empty or missing) the script stops, every old file stays, no staging folder is left; WordPress still works | Executed locally (Docker), not on AWS | integration-test.txt |
+| D7 | The installer answers only on the instance | Docker, 5 checks | with the ALB's `X-Forwarded-*` headers the installer gets 403, an encoded path to it included; without them, as through a Session Manager tunnel, it answers, WordPress installs, and the home page then answers through the ALB | Executed locally (Docker), not on AWS | integration-test.txt |
+| D8 | Redirects stay on the site | Docker, 4 checks | control: with the origin name as the Host, a missing trailing slash redirects to `origin.<domain>`; with the viewer's Host, WordPress (trailing slash, `?p=` link) and Apache (folder slash) redirect to the site | Executed locally (Docker), not on AWS | integration-test.txt |
 
 The Docker test uses a fake AWS CLI and a local MySQL, so it does not test IAM, Secrets Manager, the metadata hop limit, RDS itself or systemd at run time; `tests/integration/README.md` lists exactly what it proves and what it does not.
 
@@ -530,6 +551,9 @@ The Docker test uses a fake AWS CLI and a local MySQL, so it does not test IAM, 
 | X9 | Security headers present | `curl -I https://webschool.example/` | `strict-transport-security`, `x-content-type-options`, `x-frame-options`, `referrer-policy` | Not executed: not deployed |
 | X10 | The container cannot reach the role | from the WordPress container, request an IMDSv2 token | no response | Not executed: not deployed |
 | X11 | Password rotation on RDS | rotate the master secret | the site recovers within about a minute without a restart | Not executed: not deployed |
+| X12 | The installer is refused through CloudFront | `curl -I https://webschool.example/wp-admin/install.php` | 403 | Not executed: not deployed |
+| X13 | Redirects stay on the site | `curl -I` a post's address without its trailing slash | 301 to the same address with the slash, on `https://webschool.example` | Not executed: not deployed |
+| X14 | The health check skips the database | stop the database (reboot with failover) and watch the target group | targets stay healthy; no instance is replaced | Not executed: not deployed |
 
 ### 7.2 checkov: skipped checks and kept findings
 
@@ -559,6 +583,7 @@ Findings kept, each a deliberate choice:
 | CKV_AWS_158: customer-managed key for the log group | error log group | CloudWatch Logs already encrypts log data at rest; a customer-managed key would add a key policy and a monthly cost for little gain. |
 | CKV_AWS_149: customer-managed key for the keys secret | WordPress keys secret | The AWS managed key already encrypts it; the same trade-off as above. |
 | CKV2_AWS_57: automatic rotation | WordPress keys secret | Rotation needs a Lambda function, and new keys log every user out. To rotate by hand, raise `secret_string_wo_version`. |
+| CKV_AWS_150: ALB deletion protection; CKV_AWS_293: RDS deletion protection | ALB, database | The committed `terraform.tfvars` is for a short-lived deploy, which must come down in one `terraform destroy`. Both modules default to deletion protection on, and production sets it back on (section 9). |
 
 CKV_AWS_353 (Performance Insights) reports UNKNOWN, not FAILED: RDS does not offer Performance Insights for MySQL on db.t3.micro.
 
@@ -573,9 +598,9 @@ The project's requirements, with the resources that meet each one and the tests 
 | Requirement | Resources and files | Tests |
 |---|---|---|
 | Use Terraform to provision all resources, repeatable and version-controlled | all `*.tf` files; `.terraform.lock.hcl`; this git repository | S1 to S4, P1, T30 |
-| CloudFront as the CDN for public connections | `modules/cdn`: `aws_cloudfront_distribution.this`, `aws_cloudfront_cache_policy.static`, `aws_cloudfront_function.www_redirect`, `aws_route53_record.site` | T26 to T29, P1, N1, X1, X2, X8, X9 |
+| CloudFront as the CDN for public connections | `modules/cdn`: `aws_cloudfront_distribution.this`, `aws_cloudfront_cache_policy.static`, `aws_cloudfront_function.www_redirect`, `aws_route53_record.site` | T26 to T29, P1, N1, D8, X1, X2, X8, X9, X13 |
 | ALB distributing traffic across multiple EC2 instances for high availability | `modules/alb`: `aws_lb.this` in both public subnets, `aws_lb_listener.https`, `aws_lb_listener_rule.origin_verify`, `aws_lb_target_group.app`; the group spans both app subnets | T12 to T15, T22, X3 |
-| EC2 instances running the WordPress image in an Auto Scaling group | `modules/compute`: `aws_launch_template.this`, `templates/user_data.sh.tftpl`, `aws_autoscaling_group.this` | T18 to T22, D1 to D6 |
+| EC2 instances running the WordPress image in an Auto Scaling group | `modules/compute`: `aws_launch_template.this`, `templates/user_data.sh.tftpl`, `aws_autoscaling_group.this` | T18 to T22, D1 to D8, X12 to X14 |
 | Autoscaling with a minimum of 1 and a maximum of 4 servers | `aws_autoscaling_group.this` (`min_size = 1`, `max_size = 4`) | T22 |
 | Scale up when CPU exceeds 80% for 30 minutes | `aws_cloudwatch_metric_alarm.cpu_high`, `aws_autoscaling_policy.scale_out` | T23, T25, X6 |
 | Scale down when CPU drops below 40% for 30 minutes | `aws_cloudwatch_metric_alarm.cpu_low`, `aws_autoscaling_policy.scale_in` | T24, T25, X7 |
@@ -593,8 +618,8 @@ The project's requirements, with the resources that meet each one and the tests 
 - **Three tiers.** CloudFront at the edge, the ALB and EC2 as the web tier, and RDS as the data tier, on three subnet tiers: public (ALB, NAT gateways), app (instances) and data (RDS).
 - **Jakarta as the Region.** The schools are in Indonesia, so ap-southeast-3 is closest to their visitors and keeps the database, servers and backups in the country. CloudFront's `PriceClass_200` includes edge locations in Indonesia.
 - **"The WordPress image"** in the requirements is taken to be the official WordPress Docker image, run on the EC2 instances.
-- **The domain is a placeholder.** `webschool.example` must be replaced with the school's domain. A first deploy has two steps: create the hosted zone (`terraform apply -target=module.dns.aws_route53_zone.this`), set the registrar's name servers to `terraform output name_servers`, then apply the rest. ACM validates the certificates through the zone, so the domain must point at it first.
-- **Not deployed.** The stack has been planned against a real AWS account with read-only credentials, but never applied. Section 7 marks every result for what it is.
+- **The domain is a placeholder.** `webschool.example` must be replaced with a domain whose DNS the deployer controls. ACM validates the certificates through the hosted zone, so the domain must point at it before the full apply. The README's Deploy section covers both cases: a domain registered with Route 53, whose zone is imported into Terraform, and any other registrar or a subdomain, pointed at the zone that Terraform creates first.
+- **Not deployed.** The stack has been planned against a real AWS account with read-only credentials, but never applied. Applying needs a registered domain, and registering one through Route 53 failed on 5 December 2026 with an error that refers it to AWS Support. Once a domain is available, the README's Deploy section gives every step, and the post-deployment tests X1 to X14 in section 7.1 are ready to run. Section 7 marks every result for what it is.
 
 **Trade-offs**
 
@@ -604,10 +629,13 @@ The project's requirements, with the resources that meet each one and the tests 
 - **The Session Manager policy is AWS's managed one,** broader than Session Manager needs (section 5.3).
 - **Simple scaling, not target tracking,** because the requirements set two different thresholds.
 - **A new AMI rolls out on the next apply.** The instances stay patched, but an apply can replace them; `ami_id` pins an AMI when a rollout must wait.
+- **The health check skips PHP and the database.** It reads a static file, so a database outage, such as a Multi-AZ failover, no longer makes the group replace every instance, which could not fix the database and would lose the uploads. In exchange, an instance whose PHP fails while Apache still serves files stays in service; systemd restarts the container if it stops.
+- **The installer runs through Session Manager.** One extra step for whoever deploys, in exchange for no moment at which a stranger can claim the site.
+- **Short-lived values in `terraform.tfvars`.** Deletion protection and the final snapshot are off, so a demonstration comes down with one `terraform destroy`; the modules keep them on by default, and production sets them back on.
 
 **Known limits**
 
-- **Media uploads stay on each instance's disk.** An upload reaches one instance only, and is lost when that instance is replaced. The fix is shared storage: Amazon EFS, or an S3 offload plugin.
+- **Media uploads stay on each instance's disk.** An upload reaches one instance only, and is lost when that instance is replaced: by scaling in, by a failed health check, or by an apply that changes the launch template, which a new Amazon Linux AMI is enough to do. Shared storage was weighed and left out for now. Amazon EFS would add a file system, a mount target in each zone, a security group, NFS rules in two network ACLs and a mount at every boot that can fail; an S3 offload plugin would need a custom image, because WordPress here cannot install plugins. For a short demonstration on one instance the uploads last as long as that instance, and the README shows how to see a replacement coming in a plan. EFS is the first step for real use (next step 2).
 - **The database certificate is not checked.** WordPress encrypts its connection to RDS but does not verify the server's certificate (section 5.1).
 - **WordPress logs in as the RDS master user.** A user with rights only on the `wordpress` database needs SQL run after the database exists, which this Terraform does not do.
 - **Visitor IP addresses.** WordPress sees CloudFront's address, not the visitor's, so its logs and comment records hold CloudFront's.
@@ -631,6 +659,21 @@ The project's requirements, with the resources that meet each one and the tests 
    - RDS enhanced monitoring;
    - an S3 maintenance page as a failover origin.
 
+## 10. Changes after review (December 2026)
+
+A review in December 2026 found four problems that the tests had not caught, because each shows only on a running site. Each fix came with a test that failed first.
+
+| Problem | Fix | Tests |
+|---|---|---|
+| CloudFront sent the origin name as the Host, and WordPress and Apache build some redirects on the Host they receive, such as the one that adds a missing trailing slash. Those redirects sent visitors to `origin.<domain>`, which only CloudFront can reach. | Pages forward the viewer's Host (`Managed-AllViewer`). The ALB's certificate still passes: CloudFront accepts an origin certificate that matches either the origin's domain name or the forwarded Host. | T27, D8, X13 |
+| WordPress's installer was open to the internet until someone finished it, and bots find new sites through the Certificate Transparency logs within minutes. | WordPress refuses the installer to every request through the ALB; it runs through a Session Manager tunnel (README, Install WordPress). | T20, D7, X12 |
+| The health check read the home page, which needs the database, so a database outage would have made the group replace every instance. | The health check reads `/license.txt`, a static file. | T15, D5, X14 |
+| `terraform.tfvars` kept deletion protection on, so tearing down a demonstration took an extra apply, and the database left a snapshot behind. | Short-lived values in `terraform.tfvars`; the modules still default to protection on. | T30 |
+
+Two findings were weighed and left as they were, with the reasons in section 9: media uploads on each instance's disk, because shared storage would add EFS, its network rules and a mount at every boot; and local Terraform state, because a short-lived deploy by one person needs no shared state.
+
+The README's Deploy section was rewritten so that whoever deploys the stack has every step: enabling the Jakarta Region, getting a domain, running the installer, keeping uploads, and tearing down.
+
 ## Appendix A: plan-time test runs by ID
 
 | ID | File | Runs |
@@ -649,19 +692,19 @@ The project's requirements, with the resources that meet each one and the tests 
 | T12 | alb | `alb_is_internet_facing_in_the_public_subnets`, `alb_drops_invalid_headers_and_has_deletion_protection_by_default`, `throwaway_deploy_can_turn_off_deletion_protection`, `single_public_subnet_is_rejected` |
 | T13 | alb | `only_listener_is_https_443_with_a_default_403` |
 | T14 | alb, cdn | alb: `only_requests_with_the_origin_secret_reach_the_instances`, `origin_secret_with_wildcards_is_rejected`, `short_origin_secret_is_rejected`; cdn: `every_origin_request_carries_the_secret_header`, `origin_secret_with_wildcards_is_rejected`, `short_origin_secret_is_rejected` |
-| T15 | alb | `target_group_is_http_80_with_a_health_check_on_the_home_page`, `origin_name_points_at_the_alb`, `outputs_are_the_target_group_the_alb_and_the_origin_name` |
+| T15 | alb | `target_group_is_http_80_with_a_health_check_that_skips_the_database`, `origin_name_points_at_the_alb`, `outputs_are_the_target_group_the_alb_and_the_origin_name` |
 | T16 | compute | `only_ec2_can_assume_the_instance_role`, `instances_use_session_manager_instead_of_ssh`, `instances_can_read_only_their_two_secrets`, `instances_run_as_the_instance_profile` |
 | T17 | compute | `wordpress_keys_are_generated_and_kept_out_of_the_state` |
 | T18 | compute | `launch_template_uses_the_latest_amazon_linux_2023_by_default`, `ami_id_pins_an_exact_ami`, `instances_are_t3_small_without_a_key_pair`, `instances_get_no_public_ip_and_only_the_app_security_group`, `root_volume_is_encrypted_gp3`, `instances_and_their_volumes_get_the_stack_tags`, `malformed_ami_id_is_rejected` |
 | T19 | compute | `instances_require_imdsv2_with_a_hop_limit_of_1` |
-| T20 | compute | `user_data_runs_the_pinned_image_on_port_80`, `user_data_hands_the_secrets_to_wordpress_only_through_files`, `user_data_refreshes_the_secret_files_every_minute`, `wordpress_uses_the_site_domain_and_tls_to_the_database`, `wordpress_cannot_change_its_own_code` |
+| T20 | compute | `user_data_runs_the_pinned_image_on_port_80`, `user_data_hands_the_secrets_to_wordpress_only_through_files`, `user_data_refreshes_the_secret_files_every_minute`, `wordpress_uses_the_site_domain_and_tls_to_the_database`, `wordpress_cannot_change_its_own_code`, `installer_answers_only_requests_from_the_instance_itself` |
 | T21 | compute | `docker_hub_form_of_the_image_is_accepted`, `latest_image_tag_is_rejected`, `image_without_a_tag_is_rejected`, `floating_minor_version_tag_is_rejected`, `fpm_variant_is_rejected` |
 | T22 | compute | `group_runs_1_to_4_instances_across_both_app_subnets`, `group_replaces_instances_that_fail_the_alb_health_check`, `group_launches_the_newest_launch_template_version`, `launch_template_changes_roll_out_with_an_instance_refresh`, `group_gets_the_stack_tags`, `min_size_above_max_size_is_rejected`, `max_size_of_0_is_rejected`, `single_app_subnet_is_rejected` |
 | T23 | compute | `scale_out_policy_adds_one_instance`, `cpu_above_80_percent_for_30_minutes_adds_an_instance` |
 | T24 | compute | `scale_in_policy_removes_one_instance`, `cpu_below_40_percent_for_30_minutes_removes_an_instance` |
 | T25 | compute | `cpu_threshold_above_100_is_rejected`, `negative_cpu_threshold_is_rejected`, `scale_in_threshold_not_below_scale_out_is_rejected`, `outputs_are_the_group_name_and_the_role_arn` |
 | T26 | cdn | `distribution_serves_the_apex_and_www`, `viewers_get_https_with_tls_1_2_or_newer`, `origin_is_the_alb_over_https_only`, `certificate_outside_us_east_1_is_rejected` |
-| T27 | cdn | `pages_are_not_cached_and_the_host_header_is_not_forwarded`, `responses_get_security_headers`, `static_files_are_cached_at_the_edge`, `static_files_cache_key_includes_only_the_ver_query_string` |
+| T27 | cdn | `pages_are_not_cached_and_reach_wordpress_with_the_viewers_host`, `responses_get_security_headers`, `static_files_are_cached_at_the_edge`, `static_files_cache_key_includes_only_the_ver_query_string` |
 | T28 | cdn | `apex_and_www_point_at_cloudfront`, `cloudfront_aliases_do_not_evaluate_target_health`, `outputs_are_the_distribution_id_and_domain_name` |
 | T29 | cdn | `www_page_requests_are_redirected_to_the_apex` |
 | T30 | root | `network_gets_each_tier_from_tfvars`, `security_module_gives_its_security_group_ids`, `dns_module_gives_the_zone_and_validated_certificates`, `database_module_gives_its_connection_details_and_secret`, `alb_module_gives_its_target_group_and_origin_name`, `compute_module_gives_its_group_and_role`, `cdn_module_gives_its_distribution` |

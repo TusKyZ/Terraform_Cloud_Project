@@ -483,8 +483,8 @@ run "wordpress_uses_the_site_domain_and_tls_to_the_database" {
     error_message = "WordPress must connect to the database's address, port and name."
   }
 
-  # WordPress sees the Host origin.<domain>, so it needs the public address
-  # set explicitly.
+  # The public address, set explicitly, so that WordPress builds its links on
+  # it whatever Host a request carries, such as a Session Manager tunnel's.
   assert {
     condition     = strcontains(base64decode(aws_launch_template.this.user_data), "define('WP_HOME', 'https://webschool.example'); define('WP_SITEURL', 'https://webschool.example');")
     error_message = "WP_HOME and WP_SITEURL must be https://<domain_name>."
@@ -512,6 +512,24 @@ run "wordpress_cannot_change_its_own_code" {
       strcontains(base64decode(aws_launch_template.this.user_data), "define('AUTOMATIC_UPDATER_DISABLED', true);")
     )
     error_message = "WordPress must not install plugins, themes or updates by itself."
+  }
+}
+
+# Until someone finishes WordPress's installer, whoever opens it first can
+# create the admin account, and bots find new sites through the public
+# Certificate Transparency logs within minutes. Every request that comes
+# through the ALB carries X-Forwarded-Proto, so the installer refuses those
+# and answers only on the instance itself, through Session Manager.
+run "installer_answers_only_requests_from_the_instance_itself" {
+  command = plan
+
+  module {
+    source = "./modules/compute"
+  }
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.this.user_data), "if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && str_ends_with($_SERVER['SCRIPT_FILENAME'] ?? '', '/wp-admin/install.php')) { http_response_code(403); exit(")
+    error_message = "WordPress must refuse its installer to every request that comes through the ALB."
   }
 }
 

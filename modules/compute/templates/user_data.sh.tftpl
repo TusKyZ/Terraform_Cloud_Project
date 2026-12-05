@@ -75,13 +75,19 @@ chmod 0700 /usr/local/sbin/wordpress-secrets
 
 # Settings for the container, one environment variable per line. The image's
 # wp-config.php reads each <name>_FILE setting from that file, on every
-# request. WordPress sees the Host origin.<domain>, so WP_HOME and WP_SITEURL
-# give it the public address, and MYSQL_CLIENT_FLAGS makes it connect to the
+# request. WP_HOME and WP_SITEURL give WordPress the public address, whatever
+# Host a request carries, and MYSQL_CLIENT_FLAGS makes it connect to the
 # database over TLS. DISALLOW_FILE_MODS and AUTOMATIC_UPDATER_DISABLED stop
 # WordPress changing its own code: each instance has its own copy, so a
 # plugin or update installed from the dashboard would reach one instance
 # only. New code comes with a new image tag. It also stops a stolen admin
 # login from uploading PHP through the plugin installer.
+# Last, the installer refuses every request that carries X-Forwarded-Proto,
+# which the ALB adds to every request it forwards: whoever finishes the
+# installer first creates the admin account, and bots find new sites through
+# the Certificate Transparency logs within minutes. It answers only on the
+# instance itself, through a Session Manager tunnel. The check is on the
+# script that Apache resolved, so an encoded path cannot get around it.
 mkdir -p /etc/wordpress
 cat > /etc/wordpress/wordpress.env <<'ENV'
 WORDPRESS_DB_HOST=${db_address}:${db_port}
@@ -89,7 +95,7 @@ WORDPRESS_DB_NAME=${db_name}
 %{ for name in concat(["DB_USER", "DB_PASSWORD"], key_names) ~}
 WORDPRESS_${name}_FILE=/run/secrets/wordpress/${name}
 %{ endfor ~}
-WORDPRESS_CONFIG_EXTRA=define('WP_HOME', 'https://${domain_name}'); define('WP_SITEURL', 'https://${domain_name}'); define('MYSQL_CLIENT_FLAGS', MYSQLI_CLIENT_SSL); define('DISALLOW_FILE_MODS', true); define('AUTOMATIC_UPDATER_DISABLED', true);
+WORDPRESS_CONFIG_EXTRA=define('WP_HOME', 'https://${domain_name}'); define('WP_SITEURL', 'https://${domain_name}'); define('MYSQL_CLIENT_FLAGS', MYSQLI_CLIENT_SSL); define('DISALLOW_FILE_MODS', true); define('AUTOMATIC_UPDATER_DISABLED', true); if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && str_ends_with($_SERVER['SCRIPT_FILENAME'] ?? '', '/wp-admin/install.php')) { http_response_code(403); exit('The installer answers only on the instance itself, through Session Manager.'); }
 ENV
 
 cat > /etc/systemd/system/wordpress-secrets.service <<'UNIT'

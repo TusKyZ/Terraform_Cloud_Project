@@ -14,9 +14,10 @@ data "aws_cloudfront_cache_policy" "caching_disabled" {
   name = "Managed-CachingDisabled"
 }
 
-# Sends the origin every header but Host, and all cookies and query strings.
-data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
-  name = "Managed-AllViewerExceptHostHeader"
+# Sends the origin every viewer header, the Host included, and all cookies
+# and query strings.
+data "aws_cloudfront_origin_request_policy" "all_viewer" {
+  name = "Managed-AllViewer"
 }
 
 # Adds Strict-Transport-Security, X-Content-Type-Options, X-Frame-Options,
@@ -114,9 +115,12 @@ resource "aws_cloudfront_distribution" "this" {
   }
 
   # WordPress pages: not cached, because they change for logged-in users, and
-  # all methods, for logins, comments and the admin. The viewer's Host header
-  # stays out: the ALB's certificate and WordPress's settings expect the
-  # origin name.
+  # all methods, for logins, comments and the admin. They reach WordPress with
+  # the viewer's Host header, the apex, because WordPress and Apache build
+  # their redirects on the Host they receive: with the origin name, a visitor
+  # would be redirected to origin.<domain>, which only CloudFront can reach.
+  # The ALB's certificate still passes, because CloudFront accepts an origin
+  # certificate that matches either the origin's domain name or the Host.
   default_cache_behavior {
     target_origin_id       = local.origin_id
     viewer_protocol_policy = "redirect-to-https"
@@ -124,7 +128,7 @@ resource "aws_cloudfront_distribution" "this" {
     cached_methods         = ["GET", "HEAD"]
 
     cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.id
-    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
+    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer.id
     response_headers_policy_id = data.aws_cloudfront_response_headers_policy.security_headers.id
 
     # Static files need no redirect: WordPress never links them through www.

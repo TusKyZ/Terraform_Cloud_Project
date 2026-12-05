@@ -1,6 +1,6 @@
 variable "alb_deletion_protection" {
   type        = bool
-  description = "Whether AWS refuses to delete the ALB. Keep true; set to false only for a throwaway deploy."
+  description = "Whether AWS refuses to delete the ALB. true for production; false for a short-lived deploy, so that one terraform destroy removes everything."
 }
 
 variable "app_subnet_cidrs" {
@@ -20,12 +20,12 @@ variable "azs" {
 
 variable "db_deletion_protection" {
   type        = bool
-  description = "Whether RDS refuses to delete the database. Keep true; set to false only for a throwaway deploy."
+  description = "Whether RDS refuses to delete the database. true for production; false for a short-lived deploy, so that one terraform destroy removes everything."
 }
 
 variable "db_skip_final_snapshot" {
   type        = bool
-  description = "Whether deleting the database skips the final snapshot. Keep false; set to true only for a throwaway deploy."
+  description = "Whether deleting the database skips the final snapshot. false for production; true for a short-lived deploy, so that no snapshot is left behind."
 }
 
 variable "db_subnet_cidrs" {

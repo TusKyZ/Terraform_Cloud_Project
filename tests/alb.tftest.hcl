@@ -125,7 +125,7 @@ run "only_listener_is_https_443_with_a_default_403" {
   }
 }
 
-run "target_group_is_http_80_with_a_health_check_on_the_home_page" {
+run "target_group_is_http_80_with_a_health_check_that_skips_the_database" {
   command = plan
 
   module {
@@ -142,13 +142,16 @@ run "target_group_is_http_80_with_a_health_check_on_the_home_page" {
     error_message = "The target group must send HTTP on port 80 to instances in the VPC."
   }
 
-  # 200-399 also accepts the redirects WordPress sends from its home page.
+  # A static file that every WordPress release ships, served by Apache without
+  # PHP or the database. A check on a page would fail on every instance
+  # during a database outage, and the Auto Scaling group would replace them
+  # all, which cannot fix the database.
   assert {
     condition = (
-      aws_lb_target_group.app.health_check[0].path == "/" &&
-      aws_lb_target_group.app.health_check[0].matcher == "200-399"
+      aws_lb_target_group.app.health_check[0].path == "/license.txt" &&
+      aws_lb_target_group.app.health_check[0].matcher == "200"
     )
-    error_message = "The health check must request / and accept 200-399."
+    error_message = "The health check must request /license.txt and accept only 200."
   }
 
   assert {

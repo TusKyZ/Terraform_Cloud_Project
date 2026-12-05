@@ -1,11 +1,11 @@
-alb_deletion_protection = true # false only for a throwaway deploy
+alb_deletion_protection = false # short-lived deploy: one terraform destroy removes everything; true for production
 app_subnet_cidrs        = ["10.0.11.0/24", "10.0.12.0/24"]
 aws_region              = "ap-southeast-3" # Jakarta: closest to the schools' visitors, and the database, servers and backups stay in Indonesia
 azs                     = ["ap-southeast-3a", "ap-southeast-3b"]
-db_deletion_protection  = true  # false only for a throwaway deploy
-db_skip_final_snapshot  = false # true only for a throwaway deploy
+db_deletion_protection  = false # short-lived deploy; true for production
+db_skip_final_snapshot  = true  # short-lived deploy: no snapshot left behind; false for production
 db_subnet_cidrs         = ["10.0.21.0/24", "10.0.22.0/24"]
-domain_name             = "webschool.example" # placeholder: set the school's real domain before applying
+domain_name             = "webschool.example" # placeholder: set a domain you control before applying (README, Deploy)
 environment             = "prod"
 owner                   = "Example School Group"
 project                 = "web-school"

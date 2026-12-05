@@ -164,10 +164,12 @@ run "database_module_gives_its_connection_details_and_secret" {
     error_message = "The root must call the database module and get its connection details and secret ARN."
   }
 
-  # The committed values are for production, so the database is protected.
+  # The committed values are for a short-lived deploy, so one terraform
+  # destroy removes the database and leaves no snapshot behind. Production
+  # turns both protections back on.
   assert {
-    condition     = var.db_deletion_protection == true && var.db_skip_final_snapshot == false
-    error_message = "terraform.tfvars must keep deletion protection and the final snapshot on."
+    condition     = var.db_deletion_protection == false && var.db_skip_final_snapshot == true
+    error_message = "terraform.tfvars must turn off the database's deletion protection and final snapshot, for a short-lived deploy."
   }
 }
 
@@ -219,9 +221,10 @@ run "alb_module_gives_its_target_group_and_origin_name" {
     error_message = "The origin secret must be 32 characters with no special characters."
   }
 
+  # A short-lived deploy: one terraform destroy removes the ALB too.
   assert {
-    condition     = var.alb_deletion_protection == true
-    error_message = "terraform.tfvars must keep the ALB's deletion protection on."
+    condition     = var.alb_deletion_protection == false
+    error_message = "terraform.tfvars must turn off the ALB's deletion protection, for a short-lived deploy."
   }
 }
 

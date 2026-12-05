@@ -15,8 +15,10 @@ The plan-time tests in `tests/*.tftest.hcl` check the Terraform configuration; t
 - WordPress reads the database credentials and the keys from those files and reaches MySQL over TLS: the home page redirects to the installer. The same container without `MYSQL_CLIENT_FLAGS` gets HTTP 500, because MySQL refuses connections without TLS.
 - `WORDPRESS_CONFIG_EXTRA` is valid PHP and sets the site address, TLS to the database, `DISALLOW_FILE_MODS` and `AUTOMATIC_UPDATER_DISABLED`.
 - No secret value is in the container's environment, other users cannot read the files, and the container cannot write to the folder.
-- Password rotation: after the database password changes, WordPress fails until the script rewrites the file, then works again without a container restart, because the container mounts the folder, not single files.
+- Password rotation: after the database password changes, WordPress fails until the script rewrites the file, then works again without a container restart, because the container mounts the folder, not single files. The ALB's health check file, `/license.txt`, still answers while the database fails.
 - A bad fetch keeps every old file and leaves no staging folder: the AWS CLI failing, printing nothing, printing `null` or `None`, and a null, empty or missing password.
+- The installer refuses (HTTP 403) requests that carry the ALB's `X-Forwarded-*` headers, an encoded path to it included, and answers requests without them, as through a Session Manager tunnel. WordPress then installs from the instance, and the home page answers through the ALB.
+- Redirects keep the Host that reaches WordPress. With the origin name as the Host, as before CloudFront forwarded the viewer's Host, WordPress sends a visitor who leaves off a trailing slash to `origin.<domain>`; with the viewer's Host, WordPress and Apache redirect to the site.
 
 ## What it does not prove
 
@@ -24,7 +26,8 @@ The plan-time tests in `tests/*.tftest.hcl` check the Terraform configuration; t
 - RDS itself. MySQL runs locally with its own certificate, so the RDS parameter group, the managed rotation and the RDS certificate are not tested.
 - systemd at run time. The units are checked, not started, so the one-minute timer, the boot order and `Restart=always` are not exercised. user_data runs in pieces, not through cloud-init, and the secrets folder is a Docker volume, not the instance's in-memory `/run`.
 - The module's own inputs. The render uses fake values for the template's variables; the plan-time tests check what the module passes to the template.
-- A working site. WordPress is only taken as far as its installer.
+- CloudFront itself. The test sends the headers that CloudFront and the ALB would add; that CloudFront forwards the viewer's Host is checked by the plan-time tests.
+- A whole site. WordPress is installed and its redirects checked, but no theme, upload or login is exercised.
 
 ## Run it
 
@@ -35,8 +38,9 @@ bash tests/integration/run.sh
 ```
 
 - On Windows, use Git Bash. If `terraform` is not on the PATH, set `TERRAFORM` to its full path.
-- It needs Docker Engine 26 or newer, for the `volume-subpath` mount, and `curl`.
+- It needs Docker Engine 26 or newer, for the `volume-subpath` mount.
 - It pulls `mysql:8.4`, `amazonlinux:2023` and the WordPress image, and takes a few minutes.
 - It uses ports 18080 and 18081 on 127.0.0.1 and Docker objects named `wpitest-*`, which it removes at the end. The pulled images stay.
+- It needs curl 7.84 or newer, for `%header{location}`.
 - Passwords are random for each run, so none is stored in the repository.
 - It prints one PASS or FAIL line per check and exits non-zero if any check fails. `docs/evidence/integration-test.txt` holds the output of a run.

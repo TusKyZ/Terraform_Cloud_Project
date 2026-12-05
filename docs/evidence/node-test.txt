@@ -1,11 +1,11 @@
-Initial commit, captured 2026-10-30 06:09 UTC, Git Bash on Windows 11
+After the December 2026 fixes, captured 2026-12-05 02:26 UTC, Git Bash on Windows 11
 $ node --test "tests/functions/*.test.cjs"
-✔ www gets a permanent redirect to the same path on the apex (0.468ms)
-✔ the query string survives the redirect as sent (0.0825ms)
-✔ a bare question mark is dropped (0.4731ms)
-✔ the host is matched without regard to case (0.0766ms)
-✔ the apex passes through unchanged (0.0818ms)
-✔ any other host passes through unchanged (0.0761ms)
+✔ www gets a permanent redirect to the same path on the apex (0.4613ms)
+✔ the query string survives the redirect as sent (0.0761ms)
+✔ a bare question mark is dropped (0.4724ms)
+✔ the host is matched without regard to case (0.0841ms)
+✔ the apex passes through unchanged (0.0863ms)
+✔ any other host passes through unchanged (0.0781ms)
 ℹ tests 6
 ℹ suites 0
 ℹ pass 6
@@ -13,5 +13,5 @@ $ node --test "tests/functions/*.test.cjs"
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 93.4267
+ℹ duration_ms 89.6589
 exit code: 0

@@ -1,7 +1,7 @@
 Local Docker test of the compute module's user_data
-Run on 2026-10-30 06:04 UTC, Docker Engine 28.3.3
-Image: mysql@sha256:a0225d1ea6631c8bc2385dc4c2faba17bbf1834ecf369e1659a9a382bd8d5dd7
-Image: amazonlinux@sha256:c04a1012acc483977f61f7f91c28624a39a621e56a59781319a75dec528be9b6
+Run on 2026-12-05 02:21 UTC, Docker Engine 28.3.3
+Image: mysql@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
+Image: amazonlinux@sha256:3d8551cc614021b91b8079a8924cc32b8e95c556da686740db2ac38dec438987
 Image: public.ecr.aws/docker/library/wordpress@sha256:8901759bfbb7ebc567dbc44a244c0d96d720d0a67c17bc4f42ec355ddba2e863
 
 == user_data
@@ -26,6 +26,7 @@ PASS the container's environment has 10 _FILE settings and no secret value
 PASS MySQL refuses WordPress without TLS (HTTP 500)
 == Password rotation without a restart
 PASS with the old password file, WordPress fails
+PASS the ALB's health check file still answers while the database fails
 PASS the secrets script writes the new password
 PASS WordPress works again
 PASS the container was not restarted
@@ -53,5 +54,16 @@ PASS the password is missing: every old file stays
 PASS the password is missing: no staging folder is left
 PASS WordPress still works after the bad fetches
 PASS a good fetch works again
+== The installer answers only on the instance
+PASS through the ALB, the installer is refused (HTTP 403)
+PASS through the ALB, an encoded path to the installer is refused too
+PASS on the instance, the installer answers
+PASS on the instance, WordPress installs
+PASS through the ALB, the home page now answers
+== Redirects keep the Host that reaches WordPress
+PASS control: with the origin name as the Host, WordPress redirects visitors to origin.<domain>
+PASS with the viewer's Host, WordPress adds the slash on the site
+PASS with the viewer's Host, WordPress redirects a short link to the site
+PASS with the viewer's Host, Apache adds a folder's slash on the site
 
 RESULT: 0 failure(s)

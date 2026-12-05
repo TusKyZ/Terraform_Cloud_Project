@@ -32,11 +32,15 @@ resource "aws_lb_target_group" "app" {
   # scale-in and instance refresh for 5 minutes per instance.
   deregistration_delay = 30
 
+  # A static file that every WordPress release ships. Apache serves it without
+  # PHP or the database, so the check asks "is the web server up?". A check
+  # on a page would also fail during a database outage, such as a Multi-AZ
+  # failover, and the Auto Scaling group would then replace every instance:
+  # that cannot fix the database, makes the outage longer, and loses the
+  # uploads kept on the instances.
   health_check {
-    path = "/"
-    # WordPress answers the home page with 200 once installed, and with a
-    # redirect before that or when the request's host name is not the site's.
-    matcher = "200-399"
+    path    = "/license.txt"
+    matcher = "200"
   }
 
   tags = {
