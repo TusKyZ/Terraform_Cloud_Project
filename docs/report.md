@@ -8,6 +8,8 @@
 
 **What this report covers: the plan.** The deliverable is the Terraform configuration and its plan, not a running site. The stack was planned against a real AWS account, 74 resources in seven modules and the root (section 7.1, Level 3), but not applied. Applying needs a registered domain, because ACM validates the certificates through the domain's DNS, and registering one through Route 53 failed on 5 December 2026 with an error that refers it to AWS Support. Everything else is ready: once a domain is available, the README's Deploy section gives every step.
 
+**A teammate's partial demo.** On 5 December 2026 a teammate deployed part of the earlier commit `4326fd1` in their own AWS account, without a domain: Sydney, one instance, a Single-AZ database with 1-day backups, and WordPress reached only through a Session Manager tunnel. WordPress installed, and a post was published and read back from RDS. Their last plan still had 23 resources to create, among them everything that needs the domain: Route 53, the certificates, CloudFront and the HTTPS listener. The demo shows the network, security, database, load balancer and instances working on real AWS; it is not a test of this commit. Their report, in Thai, is in `docs/live-demo/`, and `demo/README.md` explains the overlays they used.
+
 **How it was tested.** No test creates AWS resources. The evidence, all in `docs/evidence/`, comes in four levels:
 
 1. Static checks: `terraform fmt`, `terraform validate`, TFLint and checkov.
@@ -34,7 +36,8 @@ The repository holds the Terraform code, its tests and this documentation:
 ├── .tflint.hcl  .gitignore  .gitattributes
 ├── modules/                  network, security, dns, database, alb, compute, cdn
 ├── tests/                    plan-time tests, the CloudFront Function test, the Docker test
-└── docs/                     this report, the system diagram, evidence/
+├── demo/                     overlays from a teammate's partial demo without a domain
+└── docs/                     this report, the system diagram, evidence/, live-demo/
 ```
 
 To run it, from the repository root:
@@ -619,7 +622,7 @@ The project's requirements, with the resources that meet each one and the tests 
 - **Jakarta as the Region.** The schools are in Indonesia, so ap-southeast-3 is closest to their visitors and keeps the database, servers and backups in the country. CloudFront's `PriceClass_200` includes edge locations in Indonesia.
 - **"The WordPress image"** in the requirements is taken to be the official WordPress Docker image, run on the EC2 instances.
 - **The domain is a placeholder.** `webschool.example` must be replaced with a domain whose DNS the deployer controls. ACM validates the certificates through the hosted zone, so the domain must point at it before the full apply. The README's Deploy section covers both cases: a domain registered with Route 53, whose zone is imported into Terraform, and any other registrar or a subdomain, pointed at the zone that Terraform creates first.
-- **Not deployed.** The stack has been planned against a real AWS account with read-only credentials, but never applied. Applying needs a registered domain, and registering one through Route 53 failed on 5 December 2026 with an error that refers it to AWS Support. Once a domain is available, the README's Deploy section gives every step, and the post-deployment tests X1 to X14 in section 7.1 are ready to run. Section 7 marks every result for what it is.
+- **Not deployed.** The stack has been planned against a real AWS account with read-only credentials, but never applied. Applying needs a registered domain, and registering one through Route 53 failed on 5 December 2026 with an error that refers it to AWS Support. Once a domain is available, the README's Deploy section gives every step, and the post-deployment tests X1 to X14 in section 7.1 are ready to run. Section 7 marks every result for what it is. A teammate's partial demo of the earlier commit, without a domain, is summarised at the top of this report.
 
 **Trade-offs**
 
@@ -642,6 +645,8 @@ The project's requirements, with the resources that meet each one and the tests 
 - **Each weekly password rotation** can cost up to about a minute of database errors, at Sunday 02:00 to 04:00 Jakarta time.
 - **Each boot pulls the image through the NAT gateway,** so a registry outage would stop new instances from starting.
 - **The instances' logs stay in each instance's journal;** they are not shipped to CloudWatch Logs.
+- **Folder addresses under `/wp-content/` and `/wp-includes/`.** These two cache behaviors send the origin name as the Host, so Apache answers a folder address without its trailing slash, such as `/wp-content/uploads/2026/12`, with a redirect to `http://origin.<domain>/…/`, which visitors cannot reach, and CloudFront caches that redirect for a day. WordPress never links to folders, so pages and files are not affected. The fix is to give both behaviors the origin request policy of the default behavior; it was found after the evidence was captured and is left for a later change.
+- **The final snapshot has a fixed name.** With final snapshots on, as in production, deleting a re-created database fails while an older `web-school-prod-db-final` snapshot still exists: delete or rename that snapshot first. The committed short-lived values skip the final snapshot.
 
 **Next steps, in order**
 

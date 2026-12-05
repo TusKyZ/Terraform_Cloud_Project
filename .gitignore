@@ -9,6 +9,9 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
+# The other two demo overlay files once copied in (demo/README.md)
+modules/alb/demo_http.tf
+webschool-sydney.auto.tfvars
 .terraformrc
 terraform.rc
 *.zip

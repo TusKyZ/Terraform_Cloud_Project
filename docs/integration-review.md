@@ -33,6 +33,16 @@ The merged review package retains every one of the 73 files from the latest team
 
 The test evidence in the latest repository is recorded output, not a fresh execution in this review. No AWS changes were made. The integrated package has only been checked for file integrity and source-level compatibility; Terraform/Docker runtime checks still need to be run on the user's machine. Do not claim a full production deployment. See `demo/README.md` for safe local verification and optional demo setup.
 
+## Integration into the repository, 6 December 2026
+
+The demo files were added to the repository unchanged, then adjusted after a review. No Terraform file outside `demo/` changed:
+
+- The Sydney variable file is now copied as `webschool-sydney.auto.tfvars`, which Terraform loads by itself, so a later `terraform destroy` cannot run against Jakarta by mistake.
+- `.gitignore` keeps all five copied overlay files out of git, and two templates were aligned for `terraform fmt -check`.
+- `demo/README.md` names the three production tests that fail with the overlays active, and covers the HTTP listener, the localhost links and the Session Manager steps for Sydney.
+
+Checked the same day, without AWS: the repository without overlays passes `terraform fmt -check`, `terraform validate` and all 132 Terraform tests; with the overlays active, `terraform validate` passes and exactly those three tests fail.
+
 ## Changed files between original and latest
 
 - `README.md`

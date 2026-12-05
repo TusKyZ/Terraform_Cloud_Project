@@ -34,7 +34,8 @@ Section 8 of [docs/report.md](docs/report.md) traces each one to its resources a
 │   ├── compute/    instance role, WordPress keys secret, launch template, Auto Scaling group, CPU alarms
 │   └── cdn/        CloudFront distribution, static files cache policy, www redirect, apex and www records
 ├── tests/          plan-time tests, the CloudFront Function test and the local Docker test
-└── docs/           design, plan and test report, system diagram and evidence
+├── demo/           overlays from a teammate's partial demo without a domain (demo/README.md)
+└── docs/           design, plan and test report, system diagram, evidence, live-demo report
 ```
 
 `main.tf` calls the seven modules and passes each module's outputs to the inputs of the same name. `terraform.tfvars` sets every root input; none of them is secret. Each module's README describes what it builds and why, with its inputs and outputs.
@@ -74,7 +75,7 @@ The stack is billed by the hour while it runs (NAT gateways, a Multi-AZ database
 
 1. **Region.** Asia Pacific (Jakarta), ap-southeast-3, is an opt-in Region. In the AWS console, open the account menu, then **Account**, and under **AWS Regions** enable Jakarta if it is disabled. Enabling can take a few minutes.
 2. **Credentials.** `terraform apply` needs credentials that can create every resource in the stack, such as an administrator of a sandbox account. A read-only profile can plan but not apply.
-3. **A domain.** ACM issues certificates only for a domain whose DNS you control, so the placeholder `webschool.example` cannot be deployed. If you have none, register one, for example in the Route 53 console under **Registered domains**. The price depends on the top-level domain, and the registrant's email address must be verified. A subdomain of a domain you already have, such as `school.example.com`, works too.
+3. **A domain.** ACM issues certificates only for a domain whose DNS you control, so the placeholder `webschool.example` cannot be deployed. If you have none, register one, for example in the Route 53 console under **Registered domains**. The price depends on the top-level domain, and the registrant's email address must be verified. A subdomain of a domain you already have, such as `school.example.com`, works too. Without a domain, only the cut-down demonstration in [demo/README.md](demo/README.md) can run: no CloudFront or HTTPS, and WordPress only through a Session Manager tunnel.
 4. **Tools for the WordPress installer.** The AWS CLI v2 and its [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
 
 ### Steps
@@ -84,6 +85,7 @@ The stack is billed by the hour while it runs (NAT gateways, a Multi-AZ database
    - **Registered with Route 53, in the same account.** Route 53 created a hosted zone when you registered the domain, and the domain already uses its name servers. Look up its ID with `aws route53 list-hosted-zones-by-name --dns-name <domain> --query "HostedZones[0].Id" --output text`, then import it: `terraform import module.dns.aws_route53_zone.this <ID>`, with only the part of the ID after `/hostedzone/`.
    - **Any other registrar, or a subdomain.** Create the zone on its own: `terraform apply -target=module.dns.aws_route53_zone.this`. Then set the domain's name servers at the registrar to the four that `terraform output name_servers` prints. For a subdomain, add an NS record with those four in the parent domain's DNS instead.
 3. Run `terraform apply`. It can take 30 minutes or more, mostly for the Multi-AZ database and the CloudFront distribution.
+   - In an account's first Auto Scaling group, the apply can stop with AccessDenied for `AWSServiceRoleForAutoScaling`, the role that AWS creates for Auto Scaling on first use; a teammate hit this once. Wait a minute and run `terraform apply` again. If the plan then replaces `module.compute.aws_autoscaling_group.this`, marked tainted, while its instance is healthy, first run `terraform untaint module.compute.aws_autoscaling_group.this`, so the instance is not replaced.
 4. Run the WordPress installer through Session Manager, as below.
 5. Open the site: `terraform output -raw website_url`.
 
