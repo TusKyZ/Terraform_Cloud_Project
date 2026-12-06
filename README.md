@@ -6,7 +6,7 @@ Terraform for a platform that hosts school websites: WordPress on Amazon EC2 beh
 
 Visitors reach the site over HTTPS through CloudFront, which caches WordPress's static files at the edge and sends www visitors to the apex. CloudFront connects to the ALB over HTTPS and adds a secret header; the ALB forwards only requests that carry it, over HTTP inside the VPC, to the WordPress instances in private subnets. WordPress keeps its data in a Multi-AZ RDS for MySQL database, in subnets with no route to the internet, and connects to it over TLS. The instances run the official WordPress Docker image in an Auto Scaling group of 1 to 4 instances, which adds an instance when their average CPU stays above 80% for 30 minutes and removes one when it stays below 40% for 30 minutes.
 
-The stack has not been deployed. It is tested with 132 plan-time tests, a plan against a real AWS account with read-only credentials, a Node test of the CloudFront Function and a local Docker test of the instances' startup script. [docs/report.md](docs/report.md) covers the design, the security measures, the test plan and results, and the trade-offs and next steps; [docs/evidence/](docs/evidence/) holds the output of every check.
+The stack has not been deployed. It is tested with 132 plan-time tests, a plan against a real AWS account with read-only credentials, a Node test of the CloudFront Function and a local Docker test of the instances' startup script. [report.pdf](report.pdf) is a short summary to start with. [docs/full_report.md](docs/full_report.md) covers the design, the security measures, the test plan and results, and the trade-offs and next steps; [docs/evidence/](docs/evidence/) holds the output of every check.
 
 ## Project requirements
 
@@ -17,12 +17,13 @@ The stack has not been deployed. It is tested with 132 plan-time tests, a plan a
 - Amazon RDS for MySQL that stores the website data securely.
 - Security: HTTPS on CloudFront and the ALB, security groups and network ACLs that restrict traffic to and from the instances and the database, and IAM roles with the minimum permissions.
 
-Section 8 of [docs/report.md](docs/report.md) traces each one to its resources and tests.
+Section 8 of [docs/full_report.md](docs/full_report.md) traces each one to its resources and tests.
 
 ## Repository layout
 
 ```text
 .
+├── report.pdf      short summary report: read this first
 ├── versions.tf  providers.tf  backend.tf
 ├── main.tf  variables.tf  outputs.tf  terraform.tfvars
 ├── modules/
@@ -35,7 +36,7 @@ Section 8 of [docs/report.md](docs/report.md) traces each one to its resources a
 │   └── cdn/        CloudFront distribution, static files cache policy, www redirect, apex and www records
 ├── tests/          plan-time tests, the CloudFront Function test and the local Docker test
 ├── demo/           overlays from a teammate's partial demo without a domain (demo/README.md)
-└── docs/           design, plan and test report, system diagram, evidence, live-demo report
+└── docs/           full design, plan and test report (full_report.md), system diagram, evidence, live-demo report
 ```
 
 `main.tf` calls the seven modules and passes each module's outputs to the inputs of the same name. `terraform.tfvars` sets every root input; none of them is secret. Each module's README describes what it builds and why, with its inputs and outputs.
@@ -112,7 +113,7 @@ WordPress's installer creates the admin account, so whoever finishes it first ow
 
 ### Media uploads
 
-Uploaded images and files stay on the disk of the instance that received them; the report's section 9 explains why. For a demonstration on one instance they last until that instance is replaced: by scaling in, by a failed health check, or by an apply that changes the launch template, which a new Amazon Linux AMI is enough to do (AWS publishes them every few weeks). Before any later apply, run `terraform plan`: if it changes `module.compute.aws_launch_template.this`, the uploads will be lost.
+Uploaded images and files stay on the disk of the instance that received them; section 9 of [docs/full_report.md](docs/full_report.md) explains why. For a demonstration on one instance they last until that instance is replaced: by scaling in, by a failed health check, or by an apply that changes the launch template, which a new Amazon Linux AMI is enough to do (AWS publishes them every few weeks). Before any later apply, run `terraform plan`: if it changes `module.compute.aws_launch_template.this`, the uploads will be lost.
 
 ### Tear down
 

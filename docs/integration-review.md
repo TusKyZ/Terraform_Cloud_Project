@@ -10,7 +10,7 @@
 | Latest teammate ZIP, commit 05a0e30 | 73 | 25 modified, 48 unchanged, no added/deleted files |
 | Local deployed source ZIP | 78 | Original 73 files byte-identical + 5 demo files |
 
-The merged review package retains every one of the 73 files from the latest teammate ZIP byte-for-byte. Five local demo files are stored as inactive `.example` templates under `demo/overlays/`. The main README and `docs/report.md` describe the teammate's latest design and its own test history; the Thai report in `docs/live-demo/` records the separate earlier live deployment. Read them together, not as evidence that the new combined package has been deployed.
+The merged review package retains every one of the 73 files from the latest teammate ZIP byte-for-byte. Five local demo files are stored as inactive `.example` templates under `demo/overlays/`. The main README and `docs/full_report.md` describe the teammate's latest design and its own test history; the Thai report in `docs/live-demo/` records the separate earlier live deployment. Read them together, not as evidence that the new combined package has been deployed.
 
 ## Integration decisions / การตัดสินใจ
 
@@ -55,7 +55,7 @@ Checked the same day, without AWS: the repository without overlays passes `terra
 - `docs/evidence/tflint.txt`
 - `docs/evidence/validate.txt`
 - `docs/evidence/versions.txt`
-- `docs/report.md`
+- `docs/report.md` (now `docs/full_report.md`)
 - `modules/alb/README.md`
 - `modules/alb/main.tf`
 - `modules/cdn/README.md`

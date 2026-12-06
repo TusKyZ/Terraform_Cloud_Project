@@ -30,6 +30,7 @@ The repository holds the Terraform code, its tests and this documentation:
 ```text
 .
 ├── README.md                 how to check, test, plan and deploy
+├── report.pdf                a short summary of this report
 ├── versions.tf  providers.tf  backend.tf
 ├── main.tf  variables.tf  outputs.tf  terraform.tfvars
 ├── .terraform.lock.hcl       exact provider versions and checksums
