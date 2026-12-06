@@ -7,10 +7,10 @@
 | Source | Files | Status |
 |---|---:|---|
 | Original ZIP, commit 4326fd1 | 73 | Baseline |
-| Latest teammate ZIP, commit 05a0e30 | 73 | 25 modified, 48 unchanged, no added/deleted files |
-| Local deployed source ZIP | 78 | Original 73 files byte-identical + 5 demo files |
+| Latest version ZIP, commit 05a0e30 | 73 | 25 modified, 48 unchanged, no added/deleted files |
+| Teammate's deployed source ZIP | 78 | Original 73 files byte-identical + 5 demo files |
 
-The merged review package retains every one of the 73 files from the latest teammate ZIP byte-for-byte. Five local demo files are stored as inactive `.example` templates under `demo/overlays/`. The main README and `docs/full_report.md` describe the teammate's latest design and its own test history; the Thai report in `docs/live-demo/` records the separate earlier live deployment. Read them together, not as evidence that the new combined package has been deployed.
+The merged package keeps all 73 files of the latest version byte-for-byte. The teammate's five demo files are stored as inactive `.example` templates under `demo/overlays/`. The main README and `docs/full_report.md` describe the latest design and its test results; the Thai report in `docs/live-demo/` records the teammate's separate live deployment of the earlier commit. The live deployment does not show that the latest version works on AWS.
 
 ## Integration decisions / การตัดสินใจ
 
@@ -22,16 +22,16 @@ The merged review package retains every one of the 73 files from the latest team
 
 ## Evidence / ผลที่มีหลักฐาน
 
-| Check | Earlier live-demo baseline | Latest teammate evidence |
+| Check | Earlier commit 4326fd1 with demo overlays (teammate's live demo) | Latest version, commit 05a0e30 (`docs/evidence/`) |
 |---|---|---|
 | Terraform tests | 131 passed | 132 passed |
 | CloudFront Function tests | 6 passed | 6 passed |
 | Docker integration | 0 failures | 52 PASS checks, 0 failures |
 | Checkov | 128 pass / 16 fail / 9 skip (original repository) | 126 pass / 18 fail / 9 skip |
 | Terraform full plan | 74 add (initial); 23 add, 0 change, 0 destroy (after partial deployment/recovery) | 74 add (recorded plan) |
-| AWS application | WordPress login, post publish/read via SSM passed | Not demonstrated by supplied latest test evidence |
+| AWS application | WordPress login, post publish/read via SSM passed | Not deployed: the domain registration failed |
 
-The test evidence in the latest repository is recorded output, not a fresh execution in this review. No AWS changes were made. The integrated package has only been checked for file integrity and source-level compatibility; Terraform/Docker runtime checks still need to be run on the user's machine. Do not claim a full production deployment. See `demo/README.md` for safe local verification and optional demo setup.
+Every result in this table comes from a real run. On 5 December 2026 the teammate deployed the earlier commit `4326fd1` with the demo overlays to their own AWS account in Sydney, ran the tests and checked WordPress through Session Manager; their Thai report in `docs/live-demo/` has the details. The latest version's results are the saved output in `docs/evidence/`, from runs on 5 December 2026: the Terraform tests, the Node tests, the Docker integration test, Checkov, and `terraform plan` with a read-only AWS profile. The latest version has not been applied to AWS, because applying it needs a domain, so it is planned and tested but not deployed. Do not present it as a production deployment. See `demo/README.md` to repeat the local checks or set up the demo.
 
 ## Integration into the repository, 6 December 2026
 
