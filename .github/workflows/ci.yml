@@ -123,7 +123,9 @@ jobs:
         with:
           version: latest-known
           enable-cache: true
-          cache-dependency-glob: "tools/verify/pyproject.toml"
+          cache-dependency-glob: |
+            tools/verify/pyproject.toml
+            tools/verify/uv.lock
 
       - name: Sync verification dependencies
         run: uv sync --project tools/verify --group dev
