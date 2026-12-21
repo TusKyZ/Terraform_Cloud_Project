@@ -2,13 +2,15 @@
 
 **Author:** Tut Srikanlayanabuth · October 2026, revised December 2026
 
+> **Repository Update Note:** This report documents the December 2026 architecture baseline and captured evidence in [`docs/evidence/`](evidence/). Subsequent hardening split root `terraform.tfvars` into `envs/demo.tfvars` and `envs/prod.tfvars` (with `terraform.tfvars.example`), shortened ALB health-check registration to `15s × 2`, added a `random_id` hex suffix to RDS `final_snapshot_identifier`, automated all checks in `.github/workflows/ci.yml` with `.checkov.yml`, added the typed Python verification CLI under `tools/verify/`, and archived university capstone deliverables under [`docs/archive/`](archive/README.md).
+
 ## Summary
 
 **What was built.** Terraform that provisions a WordPress site for school websites on AWS, in the Asia Pacific (Jakarta) Region, ap-southeast-3. Visitors reach the site through Amazon CloudFront over HTTPS. CloudFront forwards to an Application Load Balancer (ALB) over HTTPS, the ALB forwards to WordPress on Amazon EC2 instances in private subnets, and WordPress stores its data in a Multi-AZ Amazon RDS for MySQL database that only those instances can reach, over TLS. The instances run the official WordPress Docker image in an Auto Scaling group of 1 to 4 instances, which adds an instance when their average CPU stays above 80% for 30 minutes and removes one when it stays below 40% for 30 minutes. The code is a root module that wires together seven modules: network, security, dns, database, alb, compute and cdn.
 
 **What this report covers: the plan.** The deliverable is the Terraform configuration and its plan, not a running site. The stack was planned against a real AWS account, 74 resources in seven modules and the root (section 7.1, Level 3), but not applied. Applying needs a registered domain, because ACM validates the certificates through the domain's DNS, and registering one through Route 53 failed on 5 December 2026 with an error that refers it to AWS Support. Everything else is ready: once a domain is available, the README's Deploy section gives every step.
 
-**A teammate's partial demo.** On 5 December 2026 a teammate deployed part of the earlier commit `4326fd1` in their own AWS account, without a domain: Sydney, one instance, a Single-AZ database with 1-day backups, and WordPress reached only through a Session Manager tunnel. WordPress installed, and a post was published and read back from RDS. Their last plan still had 23 resources to create, among them everything that needs the domain: Route 53, the certificates, CloudFront and the HTTPS listener. The demo shows the network, security, database, load balancer and instances working on real AWS; it is not a test of this commit. Their report, in Thai, is in `docs/live-demo/`, and `demo/README.md` explains the overlays they used.
+**A teammate's partial demo.** On 5 December 2026 a teammate deployed part of the earlier commit `4326fd1` in their own AWS account, without a domain: Sydney, one instance, a Single-AZ database with 1-day backups, and WordPress reached only through a Session Manager tunnel. WordPress installed, and a post was published and read back from RDS. Their last plan still had 23 resources to create, among them everything that needs the domain: Route 53, the certificates, CloudFront and the HTTPS listener. The demo shows the network, security, database, load balancer and instances working on real AWS; it is not a test of this commit. Their report, in Thai, is archived at [`docs/archive/CI6103_Web_School_Deployment_Report_TH.pdf`](archive/CI6103_Web_School_Deployment_Report_TH.pdf), and [`demo/README.md`](../demo/README.md) explains the overlays they used.
 
 **How it was tested.** No test creates AWS resources. The evidence, all in `docs/evidence/`, comes in four levels:
 
@@ -29,16 +31,19 @@ The repository holds the Terraform code, its tests and this documentation:
 
 ```text
 .
-├── README.md                 how to check, test, plan and deploy
-├── report.pdf                a short summary of this report
+├── .github/workflows/ci.yml  GitHub Actions CI pipeline
+├── .checkov.yml              Checkov policy configuration
+├── README.md                 portfolio overview, architecture highlights, check/test/plan and deploy runbooks
 ├── versions.tf  providers.tf  backend.tf
-├── main.tf  variables.tf  outputs.tf  terraform.tfvars
+├── main.tf  variables.tf  outputs.tf  terraform.tfvars.example
+├── envs/                     demo.tfvars (short-lived) and prod.tfvars (production safeguards)
 ├── .terraform.lock.hcl       exact provider versions and checksums
-├── .tflint.hcl  .gitignore  .gitattributes
+├── .tflint.hcl  .gitignore  .gitattributes  LICENSE
 ├── modules/                  network, security, dns, database, alb, compute, cdn
 ├── tests/                    plan-time tests, the CloudFront Function test, the Docker test
+├── tools/verify/             Python/Pydantic verification CLI (check-tfvars, check-plan, smoke)
 ├── demo/                     overlays from a teammate's partial demo without a domain
-└── docs/                     this report, the system diagram, evidence/, live-demo/
+└── docs/                     this report, the system diagram, evidence/, archive/
 ```
 
 To run it, from the repository root:
@@ -47,7 +52,7 @@ To run it, from the repository root:
 terraform init
 terraform test
 node --test "tests/functions/*.test.cjs"
-terraform plan
+terraform plan -var-file=envs/demo.tfvars
 ```
 
 - `terraform test` needs no AWS credentials: it plans every module against a mock AWS provider and creates nothing.
@@ -77,7 +82,7 @@ The request path, step by step:
 ## 3. Module structure
 
 ```text
-root module (main.tf, variables.tf, outputs.tf, terraform.tfvars, versions.tf, providers.tf, backend.tf)
+root module (main.tf, variables.tf, outputs.tf, envs/{demo,prod}.tfvars, versions.tf, providers.tf, backend.tf)
 ├── network     VPC, subnets in three tiers over two AZs, internet gateway, NAT gateways, route tables
 ├── security    security groups and network ACLs
 ├── dns         Route 53 hosted zone, ACM certificates, DNS validation
@@ -105,9 +110,9 @@ Combines all the modules that build the Web School Project.
 
 `providers.tf` sets one AWS provider for ap-southeast-3, with default tags (Project, Environment, Owner, ManagedBy) on every resource. `versions.tf` requires Terraform 1.11 or newer, hashicorp/aws `~> 6.0` and hashicorp/random `~> 3.7`. `backend.tf` holds an S3 backend with encryption and S3-native locking, commented out (see section 6).
 
-### `terraform.tfvars`
+### Environment variable files (`envs/demo.tfvars` and `envs/prod.tfvars`)
 
-Holds the input values for all modules. None of them is secret: the secrets come from Secrets Manager and Terraform-generated values.
+Hold the input values for all modules (replacing the original single root `terraform.tfvars` shown below from the December 2026 baseline; `terraform.tfvars.example` documents every input). `envs/demo.tfvars` sets `environment = "demo"` with deletion protection off and `db_skip_final_snapshot = true` for disposable deploys, while `envs/prod.tfvars` sets `environment = "prod"` with ALB/RDS deletion protection enabled and `db_skip_final_snapshot = false`. None of the inputs is secret: secrets come from Secrets Manager and Terraform-generated values.
 
 ```hcl
 alb_deletion_protection = false # short-lived deploy: one terraform destroy removes everything; true for production
@@ -364,7 +369,7 @@ The stack creates no other role: the ALB and CloudFront need none, and RDS creat
 | Installer only on the instance | WordPress's settings refuse `/wp-admin/install.php` (HTTP 403) to every request that carries `X-Forwarded-Proto`, which the ALB adds to every request it forwards. The operator runs the installer through a Session Manager tunnel to an instance. | Whoever finishes the installer first creates the admin account, and bots find new sites through the public Certificate Transparency logs within minutes of their certificate. The check runs in PHP on the path that Apache resolved, so an encoded path cannot get around it. |
 | Pinned image | The image tag must be a full version such as `7.1.3-php8.3-apache`; `latest` and floating tags are rejected | Every instance runs the same WordPress, PHP and Apache. |
 | Invalid headers dropped | `drop_invalid_header_fields = true` on the ALB | Malformed headers never reach WordPress. |
-| Protection from deletion | Deletion protection on the ALB and the database, and a final snapshot when the database is deleted: the modules' defaults, and the values for production. The committed `terraform.tfvars` turns all three off for a short-lived deploy. | In production, a mistaken `terraform destroy` cannot remove them. A demonstration deploy must come down in one `terraform destroy` and leave nothing behind. |
+| Protection from deletion | Deletion protection on the ALB and the database, and a final snapshot when the database is deleted: the modules' defaults, and the values in `envs/prod.tfvars`. `envs/demo.tfvars` (formerly root `terraform.tfvars`) turns all three off for a short-lived deploy. | In production, a mistaken `terraform destroy` cannot remove them. A demonstration deploy must come down in one `terraform destroy` and leave nothing behind. |
 
 ### 5.5 Configuration of each part
 
@@ -397,7 +402,7 @@ The stack creates no other role: the ALB and CloudFront need none, and RDS creat
 
 | Setting | Value | Why |
 |---|---|---|
-| Target group | HTTP 80; health check on `/license.txt` accepting only 200; 30 seconds of draining | Every WordPress release ships `license.txt`, and Apache serves it without PHP or the database, so the check asks only whether the web server is up. A check on a page would fail on every instance during a database outage, such as a Multi-AZ failover, and the group would replace them all: that cannot fix the database, makes the outage longer and loses the uploads kept on the instances. WordPress requests finish in seconds; the default 300-second draining would slow every scale-in. |
+| Target group | HTTP 80; health check on `/license.txt` accepting only 200 (tuned to `interval = 15s`, `healthy_threshold = 2` for 30-second registration); 30 seconds of draining | Every WordPress release ships `license.txt`, and Apache serves it without PHP or the database, so the check asks only whether the web server is up. A check on a page would fail on every instance during a database outage, such as a Multi-AZ failover, and the group would replace them all: that cannot fix the database, makes the outage longer and loses the uploads kept on the instances. WordPress requests finish in seconds; the default 300-second draining would slow every scale-in. |
 
 **Compute**
 
@@ -439,7 +444,7 @@ The stack creates no other role: the ALB and CloudFront need none, and RDS creat
 | Pinned versions | Terraform 1.11 or newer; hashicorp/aws `~> 6.0` and hashicorp/random `~> 3.7` in the root; minimums only in the modules; `.terraform.lock.hcl` pins the exact versions with checksums | Every machine runs the same providers, and an upgrade is a deliberate change. This follows HashiCorp's guidance for root and child modules. |
 | Default tags | provider `default_tags`: Project, Environment, Owner, ManagedBy; copied onto the Auto Scaling group, its instances and volumes | Cost tracking and ownership for every resource. |
 | Remote state, written but switched off | `backend.tf`: S3 backend with encryption and S3-native locking, commented out | The plan credentials are read-only and cannot write state or a lock file, and a short-lived deploy by one person needs no shared state: the state file stays on the machine that deployed until the stack is destroyed. For a team or production: create the bucket, uncomment the block, run `terraform init -migrate-state`. |
-| No secrets in code, variables or the plan | secrets come from RDS, Secrets Manager and Terraform-generated values; `terraform.tfvars` holds only non-secret values; secret variables are marked `sensitive` | The plan in `docs/evidence/plan.txt` shows secrets only as "(sensitive value)" or "(write-only attribute)". |
+| No secrets in code, variables or the plan | secrets come from RDS, Secrets Manager and Terraform-generated values; `envs/*.tfvars` hold only non-secret values; secret variables are marked `sensitive` | The plan in `docs/evidence/plan.txt` shows secrets only as "(sensitive value)" or "(write-only attribute)". |
 | Validated inputs | CIDR blocks, Availability Zones, domain name, image tag, AMI ID, group sizes, CPU thresholds, origin secret, certificate Region | Mistakes fail at plan time with a clear message, instead of at apply. |
 | Safe replacement | `create_before_destroy` on security groups, certificates, the target group and the parameter group, with name prefixes where AWS needs unique names | AWS refuses to delete each of these while it is in use, so the replacement must exist first. |
 | Drift removed | routes and network ACL rules inline; the default security group and network ACL emptied | A rule added by hand shows in the next plan and is removed by the next apply. |
@@ -462,7 +467,7 @@ The tests check that the stack works and that it is secure. They come in five le
 | S3 | Lint | TFLint 0.64.0, all rules, AWS ruleset 0.49.0 | no issues | Pass | tflint.txt |
 | S4 | Security scan | checkov 3.3.30 | no finding without a reason | Pass: 126 passed; 18 findings kept and 9 checks skipped, each explained in 7.2 | checkov.txt |
 
-**Level 2: plan-time tests.** `terraform test` plans each module, and the root with `terraform.tfvars`, against a mock AWS provider: 132 test runs in `tests/*.tftest.hcl`, all passing (evidence: terraform-test.txt). Appendix A lists the runs behind each ID.
+**Level 2: plan-time tests.** `terraform test` plans each module, and the root across both `demo` and `prod` profiles, against a mock AWS provider (the December 2026 baseline captured 132 test runs in `tests/*.tftest.hcl`, all passing — evidence: `docs/evidence/terraform-test.txt`; later hardening added tests for ALB health-check cadence, RDS snapshot suffixes, and `prod` profile wiring). Appendix A lists the baseline runs behind each ID.
 
 | ID | Requirement | Method (test file, runs) | Expected | Result |
 |---|---|---|---|---|
@@ -587,13 +592,13 @@ Findings kept, each a deliberate choice:
 | CKV_AWS_158: customer-managed key for the log group | error log group | CloudWatch Logs already encrypts log data at rest; a customer-managed key would add a key policy and a monthly cost for little gain. |
 | CKV_AWS_149: customer-managed key for the keys secret | WordPress keys secret | The AWS managed key already encrypts it; the same trade-off as above. |
 | CKV2_AWS_57: automatic rotation | WordPress keys secret | Rotation needs a Lambda function, and new keys log every user out. To rotate by hand, raise `secret_string_wo_version`. |
-| CKV_AWS_150: ALB deletion protection; CKV_AWS_293: RDS deletion protection | ALB, database | The committed `terraform.tfvars` is for a short-lived deploy, which must come down in one `terraform destroy`. Both modules default to deletion protection on, and production sets it back on (section 9). |
+| CKV_AWS_150: ALB deletion protection; CKV_AWS_293: RDS deletion protection | ALB, database | In the December 2026 baseline, root `terraform.tfvars` disabled protection for a short-lived deploy. Both modules default to deletion protection on, and root `terraform.tfvars` was subsequently split into `envs/demo.tfvars` (off) and `envs/prod.tfvars` (on), with `.checkov.yml` codifying the documented Checkov baseline. |
 
 CKV_AWS_353 (Performance Insights) reports UNKNOWN, not FAILED: RDS does not offer Performance Insights for MySQL on db.t3.micro.
 
 ### 7.3 How the tests themselves were checked
 
-During development, the tests were checked with mutation testing: 107 deliberate bugs were introduced one at a time, and the plan-time and Node tests caught 105 of them. The other 2 (removing the pages' origin request policy, or adding one to the static files) cannot be seen through the mock provider, which leaves those policy IDs empty; a check of the real read-only plan caught both. That check tests the plan against 107 checks: every network ACL and security group rule in the traffic table, the module settings, the root outputs and the wiring between modules. These were development aids and are not in this repository.
+During development, the tests were checked with mutation testing: 107 deliberate bugs were introduced one at a time, and the plan-time and Node tests caught 105 of them. The other 2 (removing the pages' origin request policy, or adding one to the static files) cannot be seen through the mock provider, which leaves those policy IDs empty; a check of the real read-only plan caught both. That check tested the plan against 107 checks: every network ACL and security group rule in the traffic table, the module settings, the root outputs and the wiring between modules. The original ad-hoc development scripts were not committed, and the real-plan policy check (including closing the CloudFront `null == null` blind spot) has since been codified as a committed, strictly typed Python/Pydantic CLI (`cloud-verify check-plan`) under `tools/verify/`.
 
 ## 8. Requirement traceability
 
@@ -635,7 +640,7 @@ The project's requirements, with the resources that meet each one and the tests 
 - **A new AMI rolls out on the next apply.** The instances stay patched, but an apply can replace them; `ami_id` pins an AMI when a rollout must wait.
 - **The health check skips PHP and the database.** It reads a static file, so a database outage, such as a Multi-AZ failover, no longer makes the group replace every instance, which could not fix the database and would lose the uploads. In exchange, an instance whose PHP fails while Apache still serves files stays in service; systemd restarts the container if it stops.
 - **The installer runs through Session Manager.** One extra step for whoever deploys, in exchange for no moment at which a stranger can claim the site.
-- **Short-lived values in `terraform.tfvars`.** Deletion protection and the final snapshot are off, so a demonstration comes down with one `terraform destroy`; the modules keep them on by default, and production sets them back on.
+- **Separate `envs/demo.tfvars` and `envs/prod.tfvars` profiles.** Originally, short-lived values lived in a single root `terraform.tfvars`. Splitting them keeps deletion protection and final snapshots off for disposable demos (`envs/demo.tfvars`) while making production safeguards explicit (`envs/prod.tfvars`), matching the secure module defaults.
 
 **Known limits**
 
@@ -647,7 +652,7 @@ The project's requirements, with the resources that meet each one and the tests 
 - **Each boot pulls the image through the NAT gateway,** so a registry outage would stop new instances from starting.
 - **The instances' logs stay in each instance's journal;** they are not shipped to CloudWatch Logs.
 - **Folder addresses under `/wp-content/` and `/wp-includes/`.** These two cache behaviors send the origin name as the Host, so Apache answers a folder address without its trailing slash, such as `/wp-content/uploads/2026/12`, with a redirect to `http://origin.<domain>/…/`, which visitors cannot reach, and CloudFront caches that redirect for a day. WordPress never links to folders, so pages and files are not affected. The fix is to give both behaviors the origin request policy of the default behavior; it was found after the evidence was captured and is left for a later change.
-- **The final snapshot has a fixed name.** With final snapshots on, as in production, deleting a re-created database fails while an older `web-school-prod-db-final` snapshot still exists: delete or rename that snapshot first. The committed short-lived values skip the final snapshot.
+- **The final snapshot has a fixed name (resolved).** In the December 2026 baseline, deleting a re-created database with final snapshots enabled failed while an older `web-school-prod-db-final` snapshot still existed. `modules/database` now appends a 4-byte `random_id` hex suffix (`<prefix>-db-final-<hex>`) so every database instance produces a collision-free final snapshot identifier.
 
 **Next steps, in order**
 

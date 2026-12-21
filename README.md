@@ -1,129 +1,211 @@
 # Web School: WordPress on AWS with Terraform
 
-Terraform for a platform that hosts school websites: WordPress on Amazon EC2 behind an Application Load Balancer (ALB) and Amazon CloudFront, with its data in Amazon RDS for MySQL. The stack runs in the Asia Pacific (Jakarta) Region, ap-southeast-3. CloudFront and Route 53 are global, and CloudFront's certificate is in us-east-1, the only Region CloudFront takes certificates from.
+[![CI](https://github.com/TusKyZ/Terraform_Cloud_Project/actions/workflows/ci.yml/badge.svg)](https://github.com/TusKyZ/Terraform_Cloud_Project/actions/workflows/ci.yml)
+[![Terraform >= 1.11](https://img.shields.io/badge/Terraform-%3E%3D1.11-844FBA?logo=terraform&logoColor=white)](versions.tf)
+[![AWS ap-southeast-3](https://img.shields.io/badge/AWS-ap--southeast--3%20%28Jakarta%29-FF9900?logo=amazonwebservices&logoColor=white)](#estimated-monthly-aws-cost)
 
-![System diagram](docs/web-school-architecture.png)
+Modular, security-hardened Terraform architecture for hosting school WordPress platforms on AWS in **Asia Pacific (Jakarta), `ap-southeast-3`**. Built across 7 composable modules (`network`, `security`, `dns`, `database`, `alb`, `compute`, `cdn`), validated by a 5-level verification pyramid, automated GitHub Actions CI, and a strictly typed Python/Pydantic verification CLI (`tools/verify/`).
 
-Visitors reach the site over HTTPS through CloudFront, which caches WordPress's static files at the edge and sends www visitors to the apex. CloudFront connects to the ALB over HTTPS and adds a secret header; the ALB forwards only requests that carry it, over HTTP inside the VPC, to the WordPress instances in private subnets. WordPress keeps its data in a Multi-AZ RDS for MySQL database, in subnets with no route to the internet, and connects to it over TLS. The instances run the official WordPress Docker image in an Auto Scaling group of 1 to 4 instances, which adds an instance when their average CPU stays above 80% for 30 minutes and removes one when it stays below 40% for 30 minutes.
+![System architecture diagram](docs/web-school-architecture.png)
 
-The stack has not been deployed. It is tested with 132 plan-time tests, a plan against a real AWS account with read-only credentials, a Node test of the CloudFront Function and a local Docker test of the instances' startup script. [report.pdf](report.pdf) is a short summary to start with. [docs/full_report.md](docs/full_report.md) covers the design, the security measures, the test plan and results, and the trade-offs and next steps; [docs/evidence/](docs/evidence/) holds the output of every check.
+## Architecture Overview
 
-## Project requirements
+Visitors reach the platform over HTTPS (`TLSv1.2_2021`, HTTP/2 & HTTP/3, HSTS) via **Amazon CloudFront**, which caches versioned WordPress static assets (`/wp-content/*`, `/wp-includes/*`) at the edge and redirects `www` to the apex domain with a `cloudfront-js-2.0` CloudFront Function. CloudFront connects over HTTPS to an **Application Load Balancer (ALB)** in public subnets across two Availability Zones, injecting a shared `X-Origin-Verify` header. The ALB forwards verified requests inside the VPC to an **Auto Scaling group** (1–4 `t3.small` EC2 instances in private app subnets, scaling out above 80% CPU and in below 40% CPU over 30-minute windows) running the pinned official WordPress container from **ECR Public**. Persistent state lives in a **Multi-AZ Amazon RDS for MySQL 8.4** instance inside isolated DB subnets with no route to the internet, enforced over TLS.
 
-- Terraform for every resource: repeatable and version-controlled.
-- Amazon CloudFront as the CDN for public connections.
-- An ALB that spreads traffic across multiple EC2 instances for high availability.
-- EC2 instances that run the WordPress image in an Auto Scaling group: 1 to 4 instances, scaling up when CPU is above 80% for 30 minutes and down when it is below 40% for 30 minutes.
-- Amazon RDS for MySQL that stores the website data securely.
-- Security: HTTPS on CloudFront and the ALB, security groups and network ACLs that restrict traffic to and from the instances and the database, and IAM roles with the minimum permissions.
+## Engineering Highlights
 
-Section 8 of [docs/full_report.md](docs/full_report.md) traces each one to its resources and tests.
+- **Origin Cloaking (Defense-in-Depth):** The ALB security group restricts inbound port `443` strictly to the AWS-managed CloudFront prefix list (`com.amazonaws.global.cloudfront.origin-facing`), while the sole HTTPS listener (`ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, `drop_invalid_header_fields = true`) defaults to a fixed HTTP `403` and forwards only requests matching a 32-character alphanumeric `X-Origin-Verify` secret. The VPC's default security group and default NACL are explicitly emptied; per-tier stateless NACLs and stateful SGs enforce least-privilege flows.
+- **Container & Secret Isolation:** EC2 instances enforce **IMDSv2 with `http_put_response_hop_limit = 1`**, preventing a compromised WordPress container on Docker's bridge network from reaching EC2 IAM credentials. A host-side `systemd` timer syncs secrets every minute into memory-backed tmpfs (`/run/wordpress`, mode `0400`, mounted read-only into the container) using atomic staged replacement so a transient AWS API error never overwrites working credentials. **Terraform 1.11 ephemeral `random_password` + write-only `secret_string_wo`** keeps all eight WordPress keys/salts completely out of Terraform plans and state, while RDS manages and rotates the MySQL master password weekly (`manage_master_user_password = true`, Sunday 02:00–04:00 WIB) with zero container restart.
+- **Operational Resilience:** The ALB target group health check polls static `/license.txt` (`interval = 15s`, `healthy_threshold = 2` — 30-second registration vs. AWS's 150-second default) so an RDS Multi-AZ failover never triggers an Auto Scaling replacement storm. `/wp-admin/install.php` returns HTTP `403` whenever `X-Forwarded-Proto` is present (mitigating Certificate Transparency log hijack bots; first-time setup runs over an encrypted SSM Session Manager tunnel with no SSH, key pairs, or bastion hosts). RDS final snapshots append a 4-byte `random_id` hex suffix (`<prefix>-db-final-<hex>`) to prevent naming collisions across recreate cycles, and pinned WordPress images pull from ECR Public (`public.ecr.aws`) with `DISALLOW_FILE_MODS` to avoid Docker Hub NAT-IP rate limits and runtime code drift.
+- **5-Level Verification Pyramid, CI & Python CLI (`tools/verify/`):**
+  1. **Static & Policy:** `terraform fmt`, `terraform validate`, TFLint (`--recursive` + AWS ruleset), and Checkov (`.checkov.yml` baselining only documented architectural deferrals).
+  2. **Unit & Edge Tests:** Native `terraform test` suite (mock-provider plan assertions including 34 negative `expect_failures` input-validation checks covering both `demo` and `prod` profiles) + zero-dependency Node.js tests (`node:test`) rendering and executing the `cloudfront-js-2.0` redirect function.
+  3. **Real AWS Plan & Plan-JSON Policy Checks:** Verified `terraform plan` against a live AWS account with read-only credentials (`74` resources, zero leaked secrets) plus typed Python/Pydantic `cloud-verify check-tfvars` and `cloud-verify check-plan` (`tools/verify/`) closing the mock-provider `null == null` blind spot on CloudFront managed policies.
+  4. **Local Runtime Integration:** 52-check Docker harness (`tests/integration/run.sh`) testing rendered `user_data.sh.tftpl` on Amazon Linux 2023 + MySQL 8.4 (`require_secure_transport=ON`): live zero-restart password rotation, 7 secret-fetch fault-injection modes, installer CT-log guard (including URL-encoded paths), and `Host` redirect behavior.
+  5. **Post-Deploy Live Smoke CLI:** Executable Python CLI (`cloud-verify smoke`) implementing all 14 live verification checks (`X1`–`X14`) with opt-in `--include-disruptive` gating for failover/rotation/load tests.
+  - **GitHub Actions CI (`.github/workflows/ci.yml`):** Runs static checks, Terraform & edge tests, the 52-check Docker integration suite, and Python `ruff` / `mypy --strict` / `pytest` / `cloud-verify check-tfvars` on every push and pull request with zero AWS credentials required.
 
-## Repository layout
+## Verification & Deployment Status
+
+- **Full Jakarta stack (`ap-southeast-3`):** Verified end-to-end across Levels 1–4 — automated CI static/security checks, native `terraform test` + CloudFront Function JS tests, the 52-check Docker runtime suite, and a live read-only `terraform plan` against AWS resolving real prefix lists, AMIs, and managed policies. The full stack has **not yet been applied live** because Route 53 domain registration encountered an AWS account support hold; once a controlled domain is pointed at the hosted zone, the [Deploy](#deploy) runbook and `cloud-verify smoke` (`X1`–`X14`) are ready to execute without code changes.
+- **Partial AWS proof-of-concept (`ap-southeast-2`):** A cut-down single-AZ Sydney subset of earlier commit `4326fd1` (no domain, ACM, or CloudFront) was deployed on AWS Free Plan using the overlays in [demo/README.md](demo/README.md), confirming VPC/NAT/SG/NACL wiring, RDS MySQL over TLS, EC2 Docker startup, and WordPress post persistence over Session Manager.
+- **Documentation & Evidence:** Captured baseline command outputs live in [docs/evidence/](docs/evidence/), and full architectural rationale, Checkov justifications, and production next steps (AWS WAF, EFS/S3 media uploads, access/flow logs, remote state) are detailed in [docs/full_report.md](docs/full_report.md).
+
+## Authorship & Ownership
+
+- **Tut Srikanlayanabuth** designed and authored the 7-module Terraform codebase, VPC/security/secret-isolation architecture, native Terraform and Docker integration test suites, GitHub Actions CI pipeline, and the typed Python (`cloud-verify`) verification CLI.
+- **Nonthapan Pattanathorn** executed the cut-down AWS Free Plan Sydney (`ap-southeast-2`) demonstration on commit `4326fd1`; the inactive overlays are documented in [demo/README.md](demo/README.md) and the original Thai deployment report is preserved in [docs/archive/](docs/archive/README.md).
+
+## Estimated Monthly AWS Cost
+
+Baseline On-Demand estimate in **Asia Pacific (Jakarta), `ap-southeast-3`** at steady state (`min_size = 1`, low traffic, excluding variable bandwidth and LCU spikes):
+
+| Component | Configuration | Est. Monthly Cost (USD) |
+| --- | --- | ---: |
+| NAT Gateways | 2× per-AZ NAT Gateways (hourly base, excl. data processing) | ~$66 |
+| Amazon RDS for MySQL | Multi-AZ `db.t3.micro`, 20 GB encrypted `gp3` | ~$40 |
+| Application Load Balancer | 1× internet-facing ALB (hourly base + low LCU) | ~$18–20 |
+| Amazon EC2 | 1× `t3.small` (`min_size = 1`), 20 GB encrypted `gp3` | ~$19 |
+| Edge, DNS & Secrets | CloudFront (`PriceClass_200`), Route 53 zone, 2× Secrets Manager secrets | ~$2–5 |
+| **Steady-State Total** | **Multi-AZ network + Multi-AZ DB + 1 app node** | **~$145/mo** |
+
+**Cost-reduction options:** Switching EC2 and RDS to Graviton2 (`t4g.small` / `db.t4g.micro`, both supported in `ap-southeast-3` with multi-arch official WordPress images) reduces compute and database spend by ~20%. Using a single NAT Gateway for non-production environments saves ~$33/mo (trading off cross-AZ egress resilience). Because resources bill hourly while running, tear down disposable environments with `terraform destroy -var-file=envs/demo.tfvars`.
+
+## Repository Layout
 
 ```text
 .
-├── report.pdf      short summary report: read this first
+├── .github/workflows/ci.yml   GitHub Actions CI (static, TF/JS tests, Docker integration, Python CLI)
+├── .checkov.yml               Checkov policy config (documents intentional architectural deferrals)
+├── .tflint.hcl  .gitattributes  .gitignore  LICENSE
 ├── versions.tf  providers.tf  backend.tf
-├── main.tf  variables.tf  outputs.tf  terraform.tfvars
+├── main.tf  variables.tf  outputs.tf  terraform.tfvars.example
+├── envs/
+│   ├── demo.tfvars            short-lived deploy profile (protections off, skip final snapshot)
+│   └── prod.tfvars            production profile (ALB/RDS deletion protection on, final snapshot on)
 ├── modules/
-│   ├── network/    VPC, public, app and DB subnets in two AZs, internet and NAT gateways, route tables
-│   ├── security/   security groups and network ACLs
-│   ├── dns/        Route 53 hosted zone, both ACM certificates and their DNS validation
-│   ├── database/   RDS for MySQL, its parameter group, error log group and password rotation schedule
-│   ├── alb/        ALB, HTTPS listener and origin secret rule, target group, origin record
-│   ├── compute/    instance role, WordPress keys secret, launch template, Auto Scaling group, CPU alarms
-│   └── cdn/        CloudFront distribution, static files cache policy, www redirect, apex and www records
-├── tests/          plan-time tests, the CloudFront Function test and the local Docker test
-├── demo/           overlays from a teammate's partial demo without a domain (demo/README.md)
-└── docs/           full design, plan and test report (full_report.md), system diagram, evidence, live-demo report
+│   ├── network/               VPC, public/app/DB subnets in 2 AZs, IGW, per-AZ NAT GWs, route tables
+│   ├── security/              ALB/app/DB security groups and per-tier stateless network ACLs
+│   ├── dns/                   Route 53 hosted zone, us-east-1 + regional ACM certs, DNS validation
+│   ├── database/              Multi-AZ RDS MySQL 8.4, TLS parameter group, error logs, weekly rotation, random final snapshot
+│   ├── alb/                   ALB, HTTPS listener + X-Origin-Verify 403 default, 15s×2 /license.txt health check, origin record
+│   ├── compute/               least-privilege IAM role, ephemeral WP keys, launch template (IMDSv2 hop=1), ASG (1–4), CPU alarms
+│   └── cdn/                   CloudFront distribution, static cache policy, www-to-apex CloudFront Function, apex/www records
+├── tests/                     native Terraform tests (*.tftest.hcl), CloudFront Function JS tests, Docker integration harness
+├── tools/verify/              Python 3.12+ / Pydantic v2 CLI (cloud-verify: check-tfvars, check-plan, smoke X1–X14)
+├── demo/                      inactive Sydney / SSM Free Plan demo overlays (demo/README.md)
+└── docs/
+    ├── full_report.md         deep-dive architecture, security, test plan & trade-offs report
+    ├── web-school-architecture.png  system architecture diagram (+ editable .drawio source)
+    ├── evidence/              captured static, test, Docker, and real read-only plan outputs
+    └── archive/               archived CI6103 university capstone deliverables
 ```
 
-`main.tf` calls the seven modules and passes each module's outputs to the inputs of the same name. `terraform.tfvars` sets every root input; none of them is secret. Each module's README describes what it builds and why, with its inputs and outputs.
+`main.tf` composes the seven modules with strict matching input/output names (`vpc_id = module.network.vpc_id`). Root `terraform.tfvars` is intentionally absent; select an explicit profile under `envs/` (`envs/demo.tfvars` or `envs/prod.tfvars`) or copy `terraform.tfvars.example`. Each module's `README.md` documents its internals and generated interface tables.
 
 ## Prerequisites
 
-- Terraform 1.11 or newer. `.terraform.lock.hcl` pins the providers: hashicorp/aws 6.70.0 and hashicorp/random 3.9.1.
-- For `terraform plan`, AWS credentials that can read the account. Read-only access is enough: the plan only looks up data that AWS manages, such as the CloudFront prefix list and managed policies, the Session Manager IAM policy and the latest Amazon Linux 2023 AMI.
-- To deploy: see [Before the first deploy](#before-the-first-deploy).
-- Optional: Node.js 21 or newer for the CloudFront Function test; bash, curl 7.84 or newer and Docker Engine 26 or newer for the local Docker test; TFLint and checkov for the static checks.
+- **Terraform `>= 1.11`** — `.terraform.lock.hcl` pins `hashicorp/aws 6.70.0` and `hashicorp/random 3.9.1`.
+- **AWS credentials (for `terraform plan` / `apply`)** — `ReadOnlyAccess` is sufficient for `terraform plan` (resolves AWS-managed CloudFront prefix lists/policies, SSM policy, and latest Amazon Linux 2023 AMI).
+- **Optional local verification tools:** Node.js 21+ (CloudFront Function tests), Docker Engine 26+ with `bash` and `curl` 7.84+ (Docker integration suite), TFLint, Checkov, and `uv` (Python 3.12+ for `tools/verify/`).
 
-## Check and plan
+## Check, Test & Plan
 
-From the repository root:
+From the repository root (zero AWS credentials needed for static, unit, integration, and Python checks):
 
 ```bash
-terraform init
+# 1. Terraform formatting, validation, and mock-provider unit tests (demo + prod profiles)
+terraform init -backend=false
 terraform fmt -check -recursive
 terraform validate
 terraform test
+
+# 2. CloudFront Function unit tests (renders www_redirect.js.tftpl via terraform console)
 node --test "tests/functions/*.test.cjs"
-terraform plan
+
+# 3. Local Docker integration suite (52 checks: AL2023, MySQL 8.4 TLS, secret rotation, fault injection)
+bash tests/integration/run.sh
+
+# 4. Static lint & security policy scan
+tflint --init && tflint --recursive --config "$(pwd)/.tflint.hcl"
+checkov --config-file .checkov.yml -d .
+
+# 5. Typed Python verification CLI (unit tests + tfvars contract validation)
+uv run --project tools/verify pytest
+uv run --project tools/verify cloud-verify check-tfvars --demo envs/demo.tfvars --prod envs/prod.tfvars
 ```
 
-- `terraform test` plans each module, and the root with `terraform.tfvars`, against a mock AWS provider, so it needs no AWS credentials and creates nothing.
-- `node --test` renders the cdn module's CloudFront Function with `terraform console` and runs it against sample requests. It needs `terraform` on the PATH, or `TERRAFORM` set to its path.
-- `bash tests/integration/run.sh` runs the pieces of the compute module's user_data with Docker, without AWS. [tests/integration/README.md](tests/integration/README.md) lists what it proves and what it does not.
-- TFLint: `tflint --init`, then `tflint --recursive --config "$(pwd)/.tflint.hcl"`. checkov: `checkov -d . --framework terraform`.
+See [tests/integration/README.md](tests/integration/README.md) for the exact scope of the Docker integration suite.
+
+### Plan & Plan-JSON Policy Verification (AWS Read-Only Credentials)
+
+```bash
+# Plan the disposable demo profile or the hardened production profile
+terraform plan -var-file=envs/demo.tfvars
+terraform plan -var-file=envs/prod.tfvars
+
+# Export plan JSON and run Pydantic plan-invariant checks (closes mock-provider blind spots)
+terraform plan -var-file=envs/prod.tfvars -out=tfplan
+terraform show -json tfplan > tfplan.json
+uv run --project tools/verify cloud-verify check-plan tfplan.json --profile prod
+```
+
+### Live Post-Deployment Smoke Suite (`X1`–`X14`)
+
+After deploying to a real domain, verify all 14 live checks (`X1`–`X14` in [docs/full_report.md](docs/full_report.md)) with `cloud-verify smoke` (disruptive tests such as RDS failover and rotation stay skipped unless `--include-disruptive` is explicitly passed):
+
+```bash
+uv run --project tools/verify cloud-verify smoke \
+  --domain <domain> \
+  --region ap-southeast-3 \
+  --alb-dns "$(terraform output -raw alb_dns_name)" \
+  --distribution-id "$(terraform output -raw cloudfront_distribution_id)" \
+  --asg-name "$(terraform output -raw asg_name)" \
+  --db-secret-arn "$(terraform output -raw db_secret_arn)"
+```
 
 ## Deploy
 
-The committed `terraform.tfvars` is set for a short-lived deploy, such as a demonstration: deletion protection is off and deleting the database keeps no final snapshot, so one `terraform destroy` removes everything. For production, set `alb_deletion_protection` and `db_deletion_protection` to true and `db_skip_final_snapshot` to false.
-
-The stack is billed by the hour while it runs (NAT gateways, a Multi-AZ database, the ALB and the instances), so destroy it when you are done.
+Use `envs/demo.tfvars` for short-lived deployments (ALB/RDS deletion protection off and final snapshot skipped so one `terraform destroy` cleans everything up) and `envs/prod.tfvars` for production (deletion protection enabled on both ALB and RDS, collision-free random-suffixed final snapshot retained).
 
 ### Before the first deploy
 
-1. **Region.** Asia Pacific (Jakarta), ap-southeast-3, is an opt-in Region. In the AWS console, open the account menu, then **Account**, and under **AWS Regions** enable Jakarta if it is disabled. Enabling can take a few minutes.
-2. **Credentials.** `terraform apply` needs credentials that can create every resource in the stack, such as an administrator of a sandbox account. A read-only profile can plan but not apply.
-3. **A domain.** ACM issues certificates only for a domain whose DNS you control, so the placeholder `webschool.example` cannot be deployed. If you have none, register one, for example in the Route 53 console under **Registered domains**. The price depends on the top-level domain, and the registrant's email address must be verified. A subdomain of a domain you already have, such as `school.example.com`, works too. Without a domain, only the cut-down demonstration in [demo/README.md](demo/README.md) can run: no CloudFront or HTTPS, and WordPress only through a Session Manager tunnel.
-4. **Tools for the WordPress installer.** The AWS CLI v2 and its [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
+1. **Region.** Asia Pacific (Jakarta), `ap-southeast-3`, is an opt-in Region. In the AWS console, open the account menu -> **Account** -> **AWS Regions** and enable Jakarta if disabled.
+2. **Credentials.** `terraform apply` requires permissions to create every resource in the stack (e.g., administrator of a sandbox account). Read-only credentials can plan but not apply.
+3. **A domain.** ACM validates certificates through DNS, so the placeholder `webschool.example` cannot be deployed. Register a domain (e.g., Route 53 or an external registrar) or use a delegated subdomain (`school.example.com`). Without a domain, only the cut-down Sydney/SSM overlay in [demo/README.md](demo/README.md) can run (no CloudFront or HTTPS).
+4. **Tools for the WordPress installer.** AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
 
 ### Steps
 
-1. Set `domain_name` in `terraform.tfvars` to your domain.
-2. Point the domain at the hosted zone that Terraform manages. ACM validates the certificates through this zone, so the domain must point at it before the full apply.
-   - **Registered with Route 53, in the same account.** Route 53 created a hosted zone when you registered the domain, and the domain already uses its name servers. Look up its ID with `aws route53 list-hosted-zones-by-name --dns-name <domain> --query "HostedZones[0].Id" --output text`, then import it: `terraform import module.dns.aws_route53_zone.this <ID>`, with only the part of the ID after `/hostedzone/`.
-   - **Any other registrar, or a subdomain.** Create the zone on its own: `terraform apply -target=module.dns.aws_route53_zone.this`. Then set the domain's name servers at the registrar to the four that `terraform output name_servers` prints. For a subdomain, add an NS record with those four in the parent domain's DNS instead.
-3. Run `terraform apply`. It can take 30 minutes or more, mostly for the Multi-AZ database and the CloudFront distribution.
-   - In an account's first Auto Scaling group, the apply can stop with AccessDenied for `AWSServiceRoleForAutoScaling`, the role that AWS creates for Auto Scaling on first use; a teammate hit this once. Wait a minute and run `terraform apply` again. If the plan then replaces `module.compute.aws_autoscaling_group.this`, marked tainted, while its instance is healthy, first run `terraform untaint module.compute.aws_autoscaling_group.this`, so the instance is not replaced.
-4. Run the WordPress installer through Session Manager, as below.
-5. Open the site: `terraform output -raw website_url`.
-
-After an apply, `terraform output` shows the site's address, the name servers for the registrar, the CloudFront distribution's ID and domain name, the ALB's DNS name, the Auto Scaling group's name, the database's endpoint and the ARN of its secret. The reference at the end lists them all.
+1. Set `domain_name` in your chosen profile (`envs/demo.tfvars`, `envs/prod.tfvars`, or a local copy of `terraform.tfvars.example`) to a domain you control.
+2. Point the domain at the Route 53 hosted zone Terraform manages so ACM DNS validation can succeed before the full apply:
+   - **Registered with Route 53 in the same account:** Look up the existing zone ID with `aws route53 list-hosted-zones-by-name --dns-name <domain> --query "HostedZones[0].Id" --output text`, then import it: `terraform import -var-file=envs/demo.tfvars module.dns.aws_route53_zone.this <ID>` (only the ID after `/hostedzone/`).
+   - **External registrar or delegated subdomain:** Create the zone first: `terraform apply -var-file=envs/demo.tfvars -target=module.dns.aws_route53_zone.this`. Delegate the four name servers from `terraform output name_servers` at your registrar (or via an NS record in the parent zone).
+3. Run `terraform apply -var-file=envs/demo.tfvars` (or `envs/prod.tfvars` for production). Expect ~30 minutes, mostly for Multi-AZ RDS and CloudFront distribution propagation.
+   - On an AWS account's very first Auto Scaling group, apply can fail once with `AccessDenied` while AWS creates the service-linked role `AWSServiceRoleForAutoScaling`. Wait ~1 minute and re-run apply; if the ASG is marked tainted while its instance is healthy, run `terraform untaint module.compute.aws_autoscaling_group.this` first.
+4. Complete the WordPress installer through Session Manager (below).
+5. Verify the live site at `terraform output -raw website_url` and run `cloud-verify smoke`.
 
 ### Install WordPress
 
-WordPress's installer creates the admin account, so whoever finishes it first owns the site, and bots find new sites through the public Certificate Transparency logs within minutes. The instances therefore refuse the installer (HTTP 403) to every request that comes through CloudFront. Run it through a Session Manager tunnel to an instance instead; Session Manager encrypts the tunnel.
+Because bots scan public Certificate Transparency logs within minutes to hijack uninitialized WordPress sites, the instances reject `/wp-admin/install.php` (HTTP `403`) on any request carrying `X-Forwarded-Proto` from the ALB. Run initial setup over an encrypted Session Manager tunnel instead:
 
-1. Find an instance of the group. It appears a few minutes after the apply:
-
-   ```bash
-   aws autoscaling describe-auto-scaling-groups --region ap-southeast-3 --auto-scaling-group-names "$(terraform output -raw asg_name)" --query "AutoScalingGroups[0].Instances[0].InstanceId" --output text
-   ```
-
-2. Open a tunnel from port 8080 on your machine to port 80 on that instance, and leave it running:
+1. Find a running instance in the Auto Scaling group:
 
    ```bash
-   aws ssm start-session --region ap-southeast-3 --target <instance ID> --document-name AWS-StartPortForwardingSession --parameters portNumber=80,localPortNumber=8080
+   aws autoscaling describe-auto-scaling-groups \
+     --region ap-southeast-3 \
+     --auto-scaling-group-names "$(terraform output -raw asg_name)" \
+     --query "AutoScalingGroups[0].Instances[0].InstanceId" \
+     --output text
    ```
 
-3. Open `http://localhost:8080/wp-admin/install.php`, enter the site title, the admin user name, password and email, and select **Install WordPress**.
-4. Close the tunnel with Ctrl+C, and log in at `https://<domain>/wp-login.php`.
+2. Forward local port `8080` to port `80` on that instance and keep the tunnel open:
+
+   ```bash
+   aws ssm start-session \
+     --region ap-southeast-3 \
+     --target <instance ID> \
+     --document-name AWS-StartPortForwardingSession \
+     --parameters portNumber=80,localPortNumber=8080
+   ```
+
+3. Open `http://localhost:8080/wp-admin/install.php`, configure the site title and admin credentials, and select **Install WordPress**.
+4. Close the tunnel (`Ctrl+C`) and sign in over HTTPS at `https://<domain>/wp-login.php`.
 
 ### Media uploads
 
-Uploaded images and files stay on the disk of the instance that received them; section 9 of [docs/full_report.md](docs/full_report.md) explains why. For a demonstration on one instance they last until that instance is replaced: by scaling in, by a failed health check, or by an apply that changes the launch template, which a new Amazon Linux AMI is enough to do (AWS publishes them every few weeks). Before any later apply, run `terraform plan`: if it changes `module.compute.aws_launch_template.this`, the uploads will be lost.
+Uploaded media stays on the local EBS volume of the instance that received it; section 9 of [docs/full_report.md](docs/full_report.md) details the trade-off (EFS/S3 offload is the first multi-instance production upgrade). On a single-instance demo, uploads persist until the instance is replaced by scaling in, an unhealthy check, or a launch-template update (such as a new Amazon Linux 2023 AMI). Inspect `terraform plan` before later applies—if `module.compute.aws_launch_template.this` updates, uploads on local disk will be replaced.
 
 ### Tear down
 
-Run `terraform destroy`. With the committed values it removes everything; deleting the CloudFront distribution takes the longest. Secrets Manager keeps the WordPress keys secret for its 30-day recovery window before it deletes it. The domain registration is not part of the stack: it stays, and renews every year unless you turn off automatic renewal. If you imported the zone that Route 53 created, the domain stops resolving until you point it at a new zone.
+Run `terraform destroy -var-file=envs/demo.tfvars` (with `envs/prod.tfvars`, disable ALB/RDS deletion protection first; the database writes a collision-free final snapshot named `<prefix>-db-final-<hex>`). Deleting the CloudFront distribution takes the longest, and Secrets Manager retains the WordPress keys secret for its 30-day recovery window. Domain registrations are managed outside Terraform.
 
 ## State
 
-State is local, because the plan profile is read-only and cannot write the S3 lock file. For a short-lived deploy by one person, local state is enough: keep `terraform.tfstate` on the machine you deployed from until you have destroyed the stack, because Terraform needs it to delete what it created. For a team or for production, use the S3 backend that `backend.tf` holds, commented out, with encryption and S3-native locking. To switch: create the bucket, uncomment the block, then run `terraform init -migrate-state`.
+State defaults to local so read-only AWS credentials can run `terraform plan` without write permissions for a remote lock file. For team or production usage, [backend.tf](backend.tf) includes an encrypted S3 backend with Terraform 1.11+ S3-native locking (`use_lockfile = true`, no DynamoDB table required): create the bucket, uncomment the block in [backend.tf](backend.tf), and run `terraform init -migrate-state`.
 
-The state holds the origin secret that CloudFront sends to the ALB, so keep it private: `.gitignore` keeps local state out of git, and the S3 backend encrypts it. The database password and the WordPress keys never reach the state: RDS keeps the password in Secrets Manager, and the keys go in through a write-only argument.
+Keep Terraform state strictly private: `random_password.origin_verify` is stored in state (`.gitignore` excludes local state files, and the S3 backend encrypts at rest). Neither the RDS master password (RDS-managed in Secrets Manager) nor the WordPress keys/salts (Terraform 1.11 ephemeral + write-only) ever enter state or plans.
 
 ## Reference
 
