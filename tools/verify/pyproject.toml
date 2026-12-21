@@ -1,0 +1,75 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cloud-verify"
+version = "0.1.0"
+description = "Pydantic-typed Terraform configuration, plan, and post-deployment verification suite for wordpress-aws-terraform"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.35",
+    "dnspython>=2.7",
+    "httpx>=0.28",
+    "pydantic>=2.10",
+]
+
+[project.scripts]
+cloud-verify = "cloud_verify.cli:main"
+
+[dependency-groups]
+dev = [
+    "boto3-stubs[autoscaling,cloudfront,cloudwatch,ec2,elbv2,rds,route53,secretsmanager,ssm]>=1.35",
+    "mypy>=1.14",
+    "pytest>=8.3",
+    "ruff>=0.9",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cloud_verify"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "RUF",
+    "C4",
+    "PIE",
+    "PT",
+    "RET",
+    "T20",
+]
+ignore = [
+    "E501",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/cloud_verify/cli.py" = ["T201"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+warn_unused_ignores = true
+show_error_codes = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
