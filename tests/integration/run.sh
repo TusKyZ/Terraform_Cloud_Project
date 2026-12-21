@@ -43,7 +43,7 @@ remove_docker_objects() {
 trap 'remove_docker_objects; rm -rf "$work"' EXIT
 remove_docker_objects
 
-image="$(sed -n 's/^wordpress_image *= *"\([^"]*\)".*/\1/p' "$repo/terraform.tfvars")"
+image="$(sed -n 's/^wordpress_image *= *"\([^"]*\)".*/\1/p' "$repo/envs/prod.tfvars")"
 key_names="AUTH_KEY SECURE_AUTH_KEY LOGGED_IN_KEY NONCE_KEY AUTH_SALT SECURE_AUTH_SALT LOGGED_IN_SALT NONCE_SALT"
 
 echo "Local Docker test of the compute module's user_data"

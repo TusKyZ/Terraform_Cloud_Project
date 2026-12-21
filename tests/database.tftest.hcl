@@ -297,17 +297,34 @@ run "deletion_protection_and_final_snapshot_are_on_by_default" {
     source = "./modules/database"
   }
 
+  # A fixed fake hex suffix so the final snapshot identifier can be checked
+  # during plan without depending on apply-time randomness.
+  override_resource {
+    target          = random_id.final_snapshot
+    override_during = plan
+    values = {
+      hex = "a1b2c3d4"
+    }
+  }
+
   assert {
     condition     = aws_db_instance.this.deletion_protection == true
     error_message = "Deletion protection must be on by default."
   }
 
   assert {
+    condition     = random_id.final_snapshot.byte_length == 4
+    error_message = "The final snapshot suffix must come from a 4-byte random_id."
+  }
+
+  assert {
     condition = (
       aws_db_instance.this.skip_final_snapshot == false &&
-      aws_db_instance.this.final_snapshot_identifier == "web-school-prod-db-final"
+      aws_db_instance.this.final_snapshot_identifier == "web-school-prod-db-final-a1b2c3d4" &&
+      can(regex("^[a-z][a-z0-9-]*[a-z0-9]$", aws_db_instance.this.final_snapshot_identifier)) &&
+      !strcontains(aws_db_instance.this.final_snapshot_identifier, "--")
     )
-    error_message = "Deleting the database must take a final snapshot, <name_prefix>-db-final, by default."
+    error_message = "Deleting the database must take a collision-free final snapshot named <name_prefix>-db-final-<hex> with valid RDS snapshot naming."
   }
 }
 

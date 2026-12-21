@@ -4,7 +4,7 @@
 
 - MySQL 8.4 with `require_secure_transport=ON`, standing in for RDS.
 - An Amazon Linux 2023 container that installs the same packages as user_data, checks the three systemd units with `systemd-analyze verify`, and runs the real secrets script as root. A fake AWS CLI (`fake-aws`) prints test secrets in place of Secrets Manager.
-- The WordPress image from `terraform.tfvars`, with the rendered env file and the secrets folder mounted read-only, as on an instance.
+- The WordPress image from `envs/prod.tfvars`, with the rendered env file and the secrets folder mounted read-only, as on an instance.
 
 The plan-time tests in `tests/*.tftest.hcl` check the Terraform configuration; this test checks that the script and the container settings it writes work.
 

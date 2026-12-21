@@ -11,7 +11,7 @@ The MySQL database for the Web School WordPress stack: one RDS instance with a s
 - RDS creates the master password, keeps it in Secrets Manager and rotates it, so it is never in the code or the Terraform state. The module moves the weekly rotation to Sunday between 02:00 and 04:00 Jakarta time (UTC+7), when school sites are quiet. The instances read the password from the secret in `db_secret_arn` and pick up a new one within a minute.
 - Automated backups kept for 7 days, with the database's tags copied to its snapshots.
 - The MySQL error log goes to CloudWatch Logs, into `/aws/rds/instance/<identifier>/error`. The module creates that log group before the database, with 365-day retention, because a log group that RDS creates itself keeps logs forever.
-- Deletion protection, and a final snapshot named `<name_prefix>-db-final` when the database is deleted. Turn both off only for a throwaway deploy.
+- Deletion protection, and a final snapshot named `<name_prefix>-db-final-<hex>` (using a 4-byte `random_id` suffix kept in state so repeated plans do not drift and destroy/redeploy cycles do not collide with an earlier snapshot) when the database is deleted. Turn both off only for a throwaway deploy.
 - Not built: enhanced monitoring, a next step in the report; IAM database authentication, which WordPress cannot use; and a customer-managed KMS key for the log group, which CloudWatch Logs encrypts at rest anyway (checkov CKV_AWS_118, CKV_AWS_161 and CKV_AWS_158). Performance Insights is not offered for MySQL on db.t3.micro.
 
 ## Usage
@@ -37,12 +37,14 @@ The reference below is generated with `terraform-docs markdown table --output-fi
 | ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.11 |
 | <a name="requirement_aws"></a> [aws](#requirement\_aws) | >= 6.0 |
+| <a name="requirement_random"></a> [random](#requirement\_random) | >= 3.7 |
 
 ## Providers
 
 | Name | Version |
 | ---- | ------- |
 | <a name="provider_aws"></a> [aws](#provider\_aws) | >= 6.0 |
+| <a name="provider_random"></a> [random](#provider\_random) | >= 3.7 |
 
 ## Modules
 
@@ -57,6 +59,7 @@ No modules.
 | [aws_db_parameter_group.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/db_parameter_group) | resource |
 | [aws_db_subnet_group.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/db_subnet_group) | resource |
 | [aws_secretsmanager_secret_rotation.master_password](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_rotation) | resource |
+| [random_id.final_snapshot](https://registry.terraform.io/providers/hashicorp/random/latest/docs/resources/id) | resource |
 
 ## Inputs
 

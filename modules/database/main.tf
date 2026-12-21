@@ -58,6 +58,13 @@ resource "aws_db_parameter_group" "this" {
   }
 }
 
+# Stable random suffix for the final snapshot identifier. Generated once and
+# stored in state so repeated plans do not drift (unlike timestamp()) and a
+# destroy followed by a redeploy does not collide with an existing snapshot.
+resource "random_id" "final_snapshot" {
+  byte_length = 4
+}
+
 resource "aws_db_instance" "this" {
   identifier = local.identifier
   engine     = "mysql"
@@ -99,7 +106,7 @@ resource "aws_db_instance" "this" {
 
   deletion_protection       = var.deletion_protection
   skip_final_snapshot       = var.skip_final_snapshot
-  final_snapshot_identifier = "${local.identifier}-final"
+  final_snapshot_identifier = "${local.identifier}-final-${random_id.final_snapshot.hex}"
 
   tags = {
     Name = local.identifier

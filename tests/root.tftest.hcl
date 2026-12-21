@@ -1,9 +1,28 @@
-# Tests for the root module: the values in terraform.tfvars reach the right
-# module inputs, and each root output shows the right module's value. They
-# plan against a mock AWS provider, so they need no AWS credentials and
-# create nothing.
+# Tests for the root module: root inputs reach the right module inputs, each
+# root output shows the right module's value, and both demo and production
+# profiles wire protections cleanly. They plan against a mock AWS provider,
+# so they need no AWS credentials and create nothing.
 
 mock_provider "aws" {}
+
+# File-level inputs mirror envs/demo.tfvars so plain `terraform test` passes
+# without an auto-loaded root terraform.tfvars file.
+variables {
+  alb_deletion_protection = false
+  app_subnet_cidrs        = ["10.0.11.0/24", "10.0.12.0/24"]
+  aws_region              = "ap-southeast-3"
+  azs                     = ["ap-southeast-3a", "ap-southeast-3b"]
+  db_deletion_protection  = false
+  db_skip_final_snapshot  = true
+  db_subnet_cidrs         = ["10.0.21.0/24", "10.0.22.0/24"]
+  domain_name             = "webschool.example"
+  environment             = "demo"
+  owner                   = "Example School Group"
+  project                 = "web-school"
+  public_subnet_cidrs     = ["10.0.1.0/24", "10.0.2.0/24"]
+  vpc_cidr                = "10.0.0.0/16"
+  wordpress_image         = "public.ecr.aws/docker/library/wordpress:7.1.3-php8.3-apache"
+}
 
 # The mock provider cannot know which DNS records ACM will ask for, and the
 # dns module creates one validation record per domain name from them. So
@@ -60,8 +79,8 @@ run "network_gets_each_tier_from_tfvars" {
   command = plan
 
   assert {
-    condition     = local.name_prefix == "web-school-prod"
-    error_message = "Names must start with <project>-<environment>, here web-school-prod."
+    condition     = local.name_prefix == "web-school-demo"
+    error_message = "Names must start with <project>-<environment>, here web-school-demo."
   }
 
   # Each tier has its own CIDR blocks, so passing one tier's list to another
@@ -72,7 +91,7 @@ run "network_gets_each_tier_from_tfvars" {
       module.network.app_subnet_cidrs == ["10.0.11.0/24", "10.0.12.0/24"] &&
       module.network.db_subnet_cidrs == ["10.0.21.0/24", "10.0.22.0/24"]
     )
-    error_message = "The network module must get each tier's subnet CIDR blocks from terraform.tfvars."
+    error_message = "The network module must get each tier's subnet CIDR blocks from the root inputs."
   }
 }
 
@@ -143,7 +162,7 @@ run "database_module_gives_its_connection_details_and_secret" {
     target          = module.database.aws_db_instance.this
     override_during = plan
     values = {
-      address = "web-school-prod-db.abc123.ap-southeast-3.rds.amazonaws.com"
+      address = "web-school-demo-db.abc123.ap-southeast-3.rds.amazonaws.com"
       master_user_secret = [
         {
           kms_key_id    = "arn:aws:kms:ap-southeast-3:111122223333:key/test"
@@ -156,7 +175,7 @@ run "database_module_gives_its_connection_details_and_secret" {
 
   assert {
     condition = (
-      module.database.db_address == "web-school-prod-db.abc123.ap-southeast-3.rds.amazonaws.com" &&
+      module.database.db_address == "web-school-demo-db.abc123.ap-southeast-3.rds.amazonaws.com" &&
       module.database.db_port == 3306 &&
       module.database.db_name == "wordpress" &&
       module.database.db_secret_arn == "arn:aws:secretsmanager:ap-southeast-3:111122223333:secret:rds!db-test"
@@ -164,12 +183,12 @@ run "database_module_gives_its_connection_details_and_secret" {
     error_message = "The root must call the database module and get its connection details and secret ARN."
   }
 
-  # The committed values are for a short-lived deploy, so one terraform
-  # destroy removes the database and leaves no snapshot behind. Production
-  # turns both protections back on.
+  # The demo profile is for a short-lived deploy, so one terraform destroy
+  # removes the database and leaves no snapshot behind. Production turns both
+  # protections back on.
   assert {
     condition     = var.db_deletion_protection == false && var.db_skip_final_snapshot == true
-    error_message = "terraform.tfvars must turn off the database's deletion protection and final snapshot, for a short-lived deploy."
+    error_message = "The demo profile must turn off the database's deletion protection and final snapshot, for a short-lived deploy."
   }
 }
 
@@ -184,7 +203,7 @@ run "alb_module_gives_its_target_group_and_origin_name" {
     override_during = plan
     values = {
       arn      = "arn:aws:elasticloadbalancing:ap-southeast-3:111122223333:loadbalancer/app/test/0"
-      dns_name = "web-school-prod-alb-123456789.ap-southeast-3.elb.amazonaws.com"
+      dns_name = "web-school-demo-alb-123456789.ap-southeast-3.elb.amazonaws.com"
       zone_id  = "Z0ALBZONE"
     }
   }
@@ -208,7 +227,7 @@ run "alb_module_gives_its_target_group_and_origin_name" {
   assert {
     condition = (
       module.alb.target_group_arn == "arn:aws:elasticloadbalancing:ap-southeast-3:111122223333:targetgroup/app-test/0" &&
-      module.alb.alb_dns_name == "web-school-prod-alb-123456789.ap-southeast-3.elb.amazonaws.com" &&
+      module.alb.alb_dns_name == "web-school-demo-alb-123456789.ap-southeast-3.elb.amazonaws.com" &&
       module.alb.origin_fqdn == "origin.webschool.example"
     )
     error_message = "The root must call the alb module and get its target group, DNS name and origin name."
@@ -221,10 +240,10 @@ run "alb_module_gives_its_target_group_and_origin_name" {
     error_message = "The origin secret must be 32 characters with no special characters."
   }
 
-  # A short-lived deploy: one terraform destroy removes the ALB too.
+  # A short-lived demo deploy: one terraform destroy removes the ALB too.
   assert {
     condition     = var.alb_deletion_protection == false
-    error_message = "terraform.tfvars must turn off the ALB's deletion protection, for a short-lived deploy."
+    error_message = "The demo profile must turn off the ALB's deletion protection, for a short-lived deploy."
   }
 }
 
@@ -236,15 +255,15 @@ run "compute_module_gives_its_group_and_role" {
     target          = module.compute.aws_iam_role.instance
     override_during = plan
     values = {
-      arn  = "arn:aws:iam::111122223333:role/web-school-prod-app-test"
-      name = "web-school-prod-app-test"
+      arn  = "arn:aws:iam::111122223333:role/web-school-demo-app-test"
+      name = "web-school-demo-app-test"
     }
   }
 
   assert {
     condition = (
-      module.compute.asg_name == "web-school-prod-app-asg" &&
-      module.compute.instance_role_arn == "arn:aws:iam::111122223333:role/web-school-prod-app-test"
+      module.compute.asg_name == "web-school-demo-app-asg" &&
+      module.compute.instance_role_arn == "arn:aws:iam::111122223333:role/web-school-demo-app-test"
     )
     error_message = "The root must call the compute module and get its group name and role ARN."
   }
@@ -292,7 +311,7 @@ run "outputs_show_the_site_and_where_its_parts_are" {
     override_during = plan
     values = {
       arn      = "arn:aws:elasticloadbalancing:ap-southeast-3:111122223333:loadbalancer/app/test/0"
-      dns_name = "web-school-prod-alb-123456789.ap-southeast-3.elb.amazonaws.com"
+      dns_name = "web-school-demo-alb-123456789.ap-southeast-3.elb.amazonaws.com"
       zone_id  = "Z0ALBZONE"
     }
   }
@@ -301,7 +320,7 @@ run "outputs_show_the_site_and_where_its_parts_are" {
     target          = module.database.aws_db_instance.this
     override_during = plan
     values = {
-      address = "web-school-prod-db.abc123.ap-southeast-3.rds.amazonaws.com"
+      address = "web-school-demo-db.abc123.ap-southeast-3.rds.amazonaws.com"
       master_user_secret = [
         {
           kms_key_id    = "arn:aws:kms:ap-southeast-3:111122223333:key/test"
@@ -342,23 +361,55 @@ run "outputs_show_the_site_and_where_its_parts_are" {
   }
 
   assert {
-    condition     = output.alb_dns_name == "web-school-prod-alb-123456789.ap-southeast-3.elb.amazonaws.com"
+    condition     = output.alb_dns_name == "web-school-demo-alb-123456789.ap-southeast-3.elb.amazonaws.com"
     error_message = "alb_dns_name must be the ALB's own DNS name."
   }
 
   assert {
-    condition     = output.asg_name == "web-school-prod-app-asg"
+    condition     = output.asg_name == "web-school-demo-app-asg"
     error_message = "asg_name must be the Auto Scaling group's name."
   }
 
   # Host and port, as WordPress's WORDPRESS_DB_HOST takes them.
   assert {
-    condition     = output.db_endpoint == "web-school-prod-db.abc123.ap-southeast-3.rds.amazonaws.com:3306"
+    condition     = output.db_endpoint == "web-school-demo-db.abc123.ap-southeast-3.rds.amazonaws.com:3306"
     error_message = "db_endpoint must be the database's host name and port."
   }
 
   assert {
     condition     = output.db_secret_arn == "arn:aws:secretsmanager:ap-southeast-3:111122223333:secret:rds!db-test"
     error_message = "db_secret_arn must be the ARN of the secret that RDS manages."
+  }
+}
+
+# Mirrors envs/prod.tfvars: production names start with web-school-prod,
+# deletion protection is enabled on both the ALB and RDS, and RDS keeps its
+# final snapshot on delete.
+run "production_profile_enables_protections_and_final_snapshot" {
+  command = plan
+
+  variables {
+    environment             = "prod"
+    alb_deletion_protection = true
+    db_deletion_protection  = true
+    db_skip_final_snapshot  = false
+  }
+
+  assert {
+    condition = (
+      local.name_prefix == "web-school-prod" &&
+      module.compute.asg_name == "web-school-prod-app-asg"
+    )
+    error_message = "The production profile must build resource names from web-school-prod."
+  }
+
+  assert {
+    condition = (
+      var.environment == "prod" &&
+      var.alb_deletion_protection == true &&
+      var.db_deletion_protection == true &&
+      var.db_skip_final_snapshot == false
+    )
+    error_message = "The production profile must enable ALB and RDS deletion protection and keep the RDS final snapshot."
   }
 }

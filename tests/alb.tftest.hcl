@@ -154,6 +154,19 @@ run "target_group_is_http_80_with_a_health_check_that_skips_the_database" {
     error_message = "The health check must request /license.txt and accept only 200."
   }
 
+  # AWS defaults (5 x 30s = 150s) crowd the Auto Scaling group's 300s grace
+  # period during cold boots and slow down failover/scale-out. Probing every
+  # 15s (5s timeout) with thresholds of 2 registers healthy targets in 30s.
+  assert {
+    condition = (
+      aws_lb_target_group.app.health_check[0].interval == 15 &&
+      aws_lb_target_group.app.health_check[0].timeout == 5 &&
+      aws_lb_target_group.app.health_check[0].healthy_threshold == 2 &&
+      aws_lb_target_group.app.health_check[0].unhealthy_threshold == 2
+    )
+    error_message = "The health check must probe every 15s (5s timeout) with healthy and unhealthy thresholds of 2."
+  }
+
   assert {
     condition     = aws_lb_target_group.app.deregistration_delay == "30"
     error_message = "Instances must drain for 30 seconds when they leave the target group."

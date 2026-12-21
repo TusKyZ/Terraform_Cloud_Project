@@ -1,0 +1,48 @@
+# Example variable definitions for the Web School WordPress stack.
+# This file is NOT auto-loaded by Terraform because of the `.example` suffix.
+# Pass one of the explicit environment files instead:
+#   terraform plan -var-file=envs/demo.tfvars
+#   terraform plan -var-file=envs/prod.tfvars
+# Or copy this file to a local untracked `.tfvars` file and pass `-var-file=...`.
+
+# Whether AWS refuses to delete the ALB (true for production; false for throwaway demo deploys).
+alb_deletion_protection = true
+
+# IPv4 CIDR blocks for the private app subnets (WordPress EC2 instances), one per AZ in the same order as `azs`.
+app_subnet_cidrs = ["10.0.11.0/24", "10.0.12.0/24"]
+
+# AWS Region for the stack (CloudFront and Route 53 are global; CloudFront's ACM certificate uses us-east-1).
+aws_region = "ap-southeast-3"
+
+# Availability Zones to span (at least two for ALB, Auto Scaling group, and Multi-AZ RDS).
+azs = ["ap-southeast-3a", "ap-southeast-3b"]
+
+# Whether RDS refuses to delete the database (true for production; false for throwaway demo deploys).
+db_deletion_protection = true
+
+# Whether deleting the database skips the final snapshot (false for production; true for throwaway demo deploys).
+db_skip_final_snapshot = false
+
+# IPv4 CIDR blocks for the isolated DB subnets (RDS), one per AZ in the same order as `azs`.
+db_subnet_cidrs = ["10.0.21.0/24", "10.0.22.0/24"]
+
+# Lowercase domain name you control (Terraform creates a public Route 53 hosted zone for it).
+domain_name = "webschool.example"
+
+# Environment name such as "demo" or "prod", used in resource names and the Environment tag.
+environment = "prod"
+
+# Company or team that owns the stack, used in the Owner tag.
+owner = "Example School Group"
+
+# Project name, used in resource names (<project>-<environment>-*) and the Project tag.
+project = "web-school"
+
+# IPv4 CIDR blocks for the public subnets (ALB and NAT gateways), one per AZ in the same order as `azs`.
+public_subnet_cidrs = ["10.0.1.0/24", "10.0.2.0/24"]
+
+# IPv4 CIDR block for the VPC.
+vpc_cidr = "10.0.0.0/16"
+
+# Official WordPress Apache image pinned to an exact version tag (never `latest`), mirrored on ECR Public.
+wordpress_image = "public.ecr.aws/docker/library/wordpress:7.1.3-php8.3-apache"

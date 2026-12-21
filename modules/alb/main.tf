@@ -38,9 +38,19 @@ resource "aws_lb_target_group" "app" {
   # failover, and the Auto Scaling group would then replace every instance:
   # that cannot fix the database, makes the outage longer, and loses the
   # uploads kept on the instances.
+  #
+  # AWS's default ALB health check (5 x 30s = 150s) crowds the Auto Scaling
+  # group's 300-second health_check_grace_period during cold boots (while
+  # user_data installs Docker and pulls the WordPress image) and slows down
+  # failover and scale-out. Probing every 15s (5s timeout) with thresholds of
+  # 2 cuts registration to 2 x 15s = 30s and drops a failing target in 30s.
   health_check {
-    path    = "/license.txt"
-    matcher = "200"
+    path                = "/license.txt"
+    matcher             = "200"
+    interval            = 15
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
   }
 
   tags = {
