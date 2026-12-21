@@ -55,10 +55,11 @@ uv run --project tools/verify cloud-verify smoke \
   --asg-name "$(terraform output -raw asg_name)" \
   --db-id web-school-prod-db \
   --db-secret-arn "$(terraform output -raw db_secret_arn)" \
+  --redirect-probe-path /hello-world \
   --json
 ```
 
-Disruptive checks (`X6` scale-out load, `X7` scale-in window, `X11` forced Secrets Manager rotation, `X14` RDS Multi-AZ failover reboot) return `SKIP` with an explicit reason unless `--include-disruptive` is passed.
+Disruptive checks (`X6` scale-out load, `X7` scale-in window, `X11` forced Secrets Manager rotation with bounded recovery polling, `X14` RDS Multi-AZ failover reboot with multi-interval target health & instance-stability polling) return `SKIP` with an explicit reason unless `--include-disruptive` is passed.
 
 ## Smoke Check Matrix (`X1`–`X14`)
 
@@ -73,8 +74,8 @@ Disruptive checks (`X6` scale-out load, `X7` scale-in window, `X11` forced Secre
 | `X7` | Low-CPU (<40%, 30m) scale-in alarm & ASG `min_size` verification | Yes (`--include-disruptive`) |
 | `X8` | Static files cached (`X-Cache: Hit from cloudfront` on repeat; `Miss` on new `?ver=`) | No |
 | `X9` | HSTS, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` + TLS 1.2/1.3 | No |
-| `X10` | IMDSv2 `required` + hop limit `1` + container IMDS probe blocked | No |
-| `X11` | Trigger RDS master password rotation & verify HTTP `200` recovery without restart | Yes (`--include-disruptive`) |
+| `X10` | IMDSv2 `required` + hop limit `1` + `docker exec wordpress php -r` IMDSv2 probe blocked | No |
+| `X11` | Trigger RDS master password rotation & poll for HTTP `200` recovery without restart | Yes (`--include-disruptive`) |
 | `X12` | `/wp-admin/install.php` and URL-encoded `/wp-admin/%69nstall.php` return `403` | No |
-| `X13` | Trailing-slash redirects stay on `https://<domain>` (never leak `origin.<domain>`) | No |
-| `X14` | RDS Multi-AZ failover reboot leaves `/license.txt` ALB targets healthy | Yes (`--include-disruptive`) |
+| `X13` | Trailing-slash redirect on `--redirect-probe-path` (default `/hello-world`) stays on `https://<domain>` | No |
+| `X14` | RDS Multi-AZ failover reboot keeps `/license.txt` ALB targets healthy with zero instance replacements | Yes (`--include-disruptive`) |

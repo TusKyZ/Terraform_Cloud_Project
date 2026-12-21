@@ -11,6 +11,7 @@ import ipaddress
 import socket
 import ssl
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, cast, runtime_checkable
 
@@ -203,6 +204,51 @@ class SmokeDependencies:
     tls: TlsInspector
     dns: DnsResolver
     aws: AwsInspector
+    sleep: Callable[[float], None] = time.sleep
+
+
+def build_container_imds_probe_command(container_name: str = "wordpress") -> str:
+    """Build SSM shell command verifying IMDSv2 is unreachable from the named container.
+
+    Uses PHP's built-in socket support inside the WordPress container (no curl
+    dependency) and explicitly reports UNKNOWN when the container is stopped or
+    docker exec fails so failures never masquerade as BLOCKED.
+    """
+    php_probe = (
+        '$fp = @fsockopen("169.254.169.254", 80, $errno, $errstr, 2); '
+        'if (!$fp) { echo "BLOCKED\\n"; exit(0); } '
+        'stream_set_timeout($fp, 2); '
+        '$req = "PUT /latest/api/token HTTP/1.1\\r\\nHost: 169.254.169.254\\r\\n'
+        'X-aws-ec2-metadata-token-ttl-seconds: 60\\r\\nContent-Length: 0\\r\\n'
+        'Connection: close\\r\\n\\r\\n"; '
+        '@fwrite($fp, $req); '
+        '$resp = (string) @fread($fp, 512); '
+        '@fclose($fp); '
+        'echo (preg_match("/^HTTP\\/1\\.[01] 200/", $resp) === 1) ? "LEAKED\\n" : "BLOCKED\\n";'
+    )
+    return (
+        f'if [ "$(docker inspect -f \'{{{{.State.Running}}}}\' {container_name} 2>/dev/null || echo false)" != "true" ]; then '
+        'echo "UNKNOWN:container_not_running"; exit 0; fi; '
+        f"docker exec {container_name} php -r '{php_probe}' || echo \"UNKNOWN:exec_failed\""
+    )
+
+
+def parse_container_imds_probe_output(status: str, stdout: str) -> bool | None:
+    """Parse SSM command invocation status and stdout into blocked/leaked/unknown.
+
+    Returns True when IMDSv2 is confirmed blocked, False when a token leaked,
+    and None when the probe failed or was inconclusive.
+    """
+    if status != "Success":
+        return None
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if any(line.startswith("UNKNOWN") for line in lines):
+        return None
+    if "LEAKED" in lines:
+        return False
+    if "BLOCKED" in lines:
+        return True
+    return None
 
 
 class HttpxClient:
@@ -525,11 +571,7 @@ class Boto3AwsInspector:
         )
 
     def probe_container_imds_blocked(self, instance_id: str) -> bool | None:
-        command = (
-            "docker exec $(docker ps -q --filter ancestor=wordpress | head -n1) "
-            "curl -sS --max-time 2 -X PUT http://169.254.169.254/latest/api/token "
-            "-H 'X-aws-ec2-metadata-token-ttl-seconds: 60' >/dev/null && echo LEAKED || echo BLOCKED"
-        )
+        command = build_container_imds_probe_command("wordpress")
         try:
             sent = self._ssm.send_command(
                 InstanceIds=[instance_id],
@@ -548,11 +590,7 @@ class Boto3AwsInspector:
                 status = inv.get("Status", "")
                 if status in ("Success", "Failed", "Cancelled", "TimedOut"):
                     stdout = inv.get("StandardOutputContent", "")
-                    if "LEAKED" in stdout:
-                        return False
-                    if "BLOCKED" in stdout:
-                        return True
-                    return None
+                    return parse_container_imds_probe_output(status, stdout)
         except (ClientError, BotoCoreError):
             return None
         return None
@@ -1082,29 +1120,58 @@ def _check_x11_password_rotation(config: SmokeConfig, deps: SmokeDependencies) -
 
     try:
         version_id = deps.aws.trigger_secret_rotation(secret_arn)
-        resp = deps.http.request(
-            "GET",
-            f"https://{config.domain}/",
-            follow_redirects=False,
-            timeout=config.timeout_seconds,
-        )
-    except (AwsInspectionError, HttpRequestError) as exc:
+    except AwsInspectionError as exc:
         return CheckResult(check_id="X11", title=title, status=CheckStatus.FAIL, message=str(exc))
 
-    if resp.status_code != 200:
-        return CheckResult(
-            check_id="X11",
-            title=title,
-            status=CheckStatus.FAIL,
-            message=f"Site returned HTTP {resp.status_code} after rotation {version_id}",
-        )
+    transient_failures = 0
+    last_error = "no response observed"
+    url = f"https://{config.domain}/"
+
+    for attempt in range(1, config.rotation_poll_attempts + 1):
+        deps.sleep(config.rotation_poll_interval_seconds)
+        try:
+            resp = deps.http.request(
+                "GET",
+                url,
+                follow_redirects=False,
+                timeout=config.timeout_seconds,
+            )
+        except HttpRequestError as exc:
+            transient_failures += 1
+            last_error = str(exc)
+            continue
+
+        if resp.status_code == 200:
+            return CheckResult(
+                check_id="X11",
+                title=title,
+                status=CheckStatus.PASS,
+                message=(
+                    f"Triggered secret rotation ({version_id}) and confirmed HTTP 200 recovery "
+                    f"on poll {attempt}/{config.rotation_poll_attempts}"
+                ),
+                details={
+                    "version_id": version_id,
+                    "attempts": attempt,
+                    "transient_failures": transient_failures,
+                },
+            )
+        transient_failures += 1
+        last_error = f"HTTP {resp.status_code}"
 
     return CheckResult(
         check_id="X11",
         title=title,
-        status=CheckStatus.PASS,
-        message=f"Triggered secret rotation ({version_id}) and confirmed HTTP 200 site recovery",
-        details={"version_id": version_id},
+        status=CheckStatus.FAIL,
+        message=(
+            f"Site did not recover to HTTP 200 within {config.rotation_poll_attempts} polls "
+            f"after rotation {version_id} (last error: {last_error})"
+        ),
+        details={
+            "version_id": version_id,
+            "attempts": config.rotation_poll_attempts,
+            "transient_failures": transient_failures,
+        },
     )
 
 
@@ -1142,9 +1209,10 @@ def _check_x12_installer_blocked(config: SmokeConfig, deps: SmokeDependencies) -
 
 def _check_x13_redirects_stay_on_site(config: SmokeConfig, deps: SmokeDependencies) -> CheckResult:
     title = "Trailing-slash redirects stay on https://<domain> and never leak origin.<domain>"
-    probe_path = config.redirect_probe_path.rstrip("/") or "/wp-admin"
+    probe_path = config.redirect_probe_path.rstrip("/") or "/hello-world"
     url = f"https://{config.domain}{probe_path}"
     expected_location = f"https://{config.domain}{probe_path}/"
+    origin_host = f"origin.{config.domain}"
 
     try:
         resp = deps.http.request("HEAD", url, follow_redirects=False, timeout=config.timeout_seconds)
@@ -1157,6 +1225,28 @@ def _check_x13_redirects_stay_on_site(config: SmokeConfig, deps: SmokeDependenci
         )
 
     location = resp.headers.get("location", "")
+    if origin_host in location.lower():
+        return CheckResult(
+            check_id="X13",
+            title=title,
+            status=CheckStatus.FAIL,
+            message=(
+                f"Redirect leaked internal origin hostname {origin_host!r}: "
+                f"status={resp.status_code}, location={location!r}"
+            ),
+            details={"status_code": resp.status_code, "location": location},
+        )
+    if location.lower().startswith("http://"):
+        return CheckResult(
+            check_id="X13",
+            title=title,
+            status=CheckStatus.FAIL,
+            message=(
+                f"Redirect downgraded scheme to plain HTTP: "
+                f"status={resp.status_code}, location={location!r}"
+            ),
+            details={"status_code": resp.status_code, "location": location},
+        )
     if resp.status_code == 301 and location == expected_location:
         return CheckResult(
             check_id="X13",
@@ -1196,50 +1286,84 @@ def _check_x14_health_check_skips_db(config: SmokeConfig, deps: SmokeDependencie
         )
 
     try:
+        initial_asg = deps.aws.describe_asg(config.asg_name)
+        initial_in_service = {
+            inst.instance_id
+            for inst in initial_asg.instances
+            if inst.lifecycle_state == "InService"
+        }
         reboot_status = deps.aws.reboot_db_with_failover(config.db_id)
-        asg = deps.aws.describe_asg(config.asg_name)
-        health_summaries = deps.aws.describe_target_health(asg.target_group_arns)
     except AwsInspectionError as exc:
         return CheckResult(check_id="X14", title=title, status=CheckStatus.FAIL, message=str(exc))
 
-    if not health_summaries:
-        return CheckResult(
-            check_id="X14",
-            title=title,
-            status=CheckStatus.FAIL,
-            message=f"No ALB target groups attached to ASG {config.asg_name}",
-        )
-
-    errors: list[str] = []
-    for summary in health_summaries:
-        if summary.health_check_path != "/license.txt":
-            errors.append(
-                f"Target group {summary.target_group_arn} uses {summary.health_check_path!r} "
-                "(expected '/license.txt')"
-            )
-        if summary.healthy_count < 1 or summary.unhealthy_count > 0:
-            errors.append(
-                f"Target group {summary.target_group_arn} healthy={summary.healthy_count}, "
-                f"unhealthy={summary.unhealthy_count}"
+    for poll_idx in range(1, config.failover_poll_attempts + 1):
+        deps.sleep(config.failover_poll_interval_seconds)
+        try:
+            asg = deps.aws.describe_asg(config.asg_name)
+            health_summaries = deps.aws.describe_target_health(asg.target_group_arns)
+        except AwsInspectionError as exc:
+            return CheckResult(
+                check_id="X14",
+                title=title,
+                status=CheckStatus.FAIL,
+                message=f"Poll {poll_idx}/{config.failover_poll_attempts} failed: {exc}",
             )
 
-    if errors:
-        return CheckResult(
-            check_id="X14",
-            title=title,
-            status=CheckStatus.FAIL,
-            message="; ".join(errors),
-            details={"reboot_status": reboot_status, "errors": errors},
-        )
+        if not health_summaries:
+            return CheckResult(
+                check_id="X14",
+                title=title,
+                status=CheckStatus.FAIL,
+                message=f"No ALB target groups attached to ASG {config.asg_name}",
+            )
+
+        errors: list[str] = []
+        current_in_service = {
+            inst.instance_id for inst in asg.instances if inst.lifecycle_state == "InService"
+        }
+        missing_instances = sorted(initial_in_service - current_in_service)
+        if missing_instances:
+            errors.append(
+                f"Poll {poll_idx}: ASG instances replaced or removed during failover: {missing_instances}"
+            )
+
+        for summary in health_summaries:
+            if summary.health_check_path != "/license.txt":
+                errors.append(
+                    f"Poll {poll_idx}: Target group {summary.target_group_arn} uses "
+                    f"{summary.health_check_path!r} (expected '/license.txt')"
+                )
+            if summary.healthy_count < 1 or summary.unhealthy_count > 0:
+                errors.append(
+                    f"Poll {poll_idx}: Target group {summary.target_group_arn} "
+                    f"healthy={summary.healthy_count}, unhealthy={summary.unhealthy_count}"
+                )
+
+        if errors:
+            return CheckResult(
+                check_id="X14",
+                title=title,
+                status=CheckStatus.FAIL,
+                message="; ".join(errors),
+                details={
+                    "reboot_status": reboot_status,
+                    "failed_poll": poll_idx,
+                    "errors": errors,
+                },
+            )
 
     return CheckResult(
         check_id="X14",
         title=title,
         status=CheckStatus.PASS,
         message=(
-            f"Triggered RDS Multi-AZ failover ({reboot_status}); all targets remained healthy on /license.txt"
+            f"Triggered RDS Multi-AZ failover ({reboot_status}); all targets remained healthy on "
+            f"/license.txt across {config.failover_poll_attempts} poll intervals with zero instance replacements"
         ),
-        details={"reboot_status": reboot_status},
+        details={
+            "reboot_status": reboot_status,
+            "polls_verified": config.failover_poll_attempts,
+        },
     )
 
 

@@ -202,6 +202,7 @@ def test_fails_on_overlapping_or_out_of_vpc_subnet_cidrs(tmp_path: Path) -> None
 def test_fails_on_unpinned_or_dockerhub_wordpress_image(tmp_path: Path) -> None:
     for bad_image in [
         "public.ecr.aws/docker/library/wordpress:latest",
+        "public.ecr.aws/docker/library/wordpress:7.1-php8.3-apache",
         "wordpress:7.1.3-php8.3-apache",
         "public.ecr.aws/docker/library/wordpress:php8.3-apache",
     ]:

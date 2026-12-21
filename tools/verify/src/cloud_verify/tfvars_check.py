@@ -21,7 +21,7 @@ from cloud_verify.models import (
 type HclValue = str | int | float | bool | list[HclValue] | dict[str, HclValue] | None
 
 ECR_PUBLIC_WP_IMAGE_RE = re.compile(
-    r"^public\.ecr\.aws/docker/library/wordpress:[0-9]+\.[0-9]+(?:\.[0-9]+)?-php[0-9]+\.[0-9]+-apache$"
+    r"^public\.ecr\.aws/docker/library/wordpress:[0-9]+\.[0-9]+\.[0-9]+-php[0-9]+\.[0-9]+-apache$"
 )
 DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
@@ -523,7 +523,7 @@ def _check_wordpress_image(tfvars: EnvironmentTfvars, profile: ProfileName) -> C
         status=CheckStatus.FAIL,
         message=(
             f"wordpress_image {tfvars.wordpress_image!r} must be pinned to "
-            "public.ecr.aws/docker/library/wordpress:<version>-php<major>.<minor>-apache"
+            "public.ecr.aws/docker/library/wordpress:<major>.<minor>.<patch>-php<major>.<minor>-apache"
         ),
         details={"wordpress_image": tfvars.wordpress_image},
     )

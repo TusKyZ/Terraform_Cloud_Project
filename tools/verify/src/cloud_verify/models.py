@@ -118,7 +118,11 @@ class SmokeConfig(BaseModel):
     include_disruptive: bool = False
     timeout_seconds: float = Field(default=5.0, gt=0.0)
     static_asset_path: str = "/wp-includes/css/dist/block-library/style.min.css"
-    redirect_probe_path: str = "/wp-admin"
+    redirect_probe_path: str = "/hello-world"
+    rotation_poll_attempts: int = Field(default=12, ge=1)
+    rotation_poll_interval_seconds: float = Field(default=10.0, ge=0.0)
+    failover_poll_attempts: int = Field(default=6, ge=1)
+    failover_poll_interval_seconds: float = Field(default=15.0, ge=0.0)
 
     @field_validator("domain")
     @classmethod

@@ -63,6 +63,11 @@ def _build_parser() -> argparse.ArgumentParser:
     smoke_parser.add_argument("--db-id", default=None, help="RDS DB instance identifier")
     smoke_parser.add_argument("--db-secret-arn", default=None, help="RDS master password secret ARN")
     smoke_parser.add_argument(
+        "--redirect-probe-path",
+        default="/hello-world",
+        help="WordPress post path without trailing slash for X13 redirect verification (default: /hello-world)",
+    )
+    smoke_parser.add_argument(
         "--include-disruptive",
         action="store_true",
         help="Enable disruptive checks (X6, X7, X11, X14)",
@@ -107,6 +112,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 asg_name=args.asg_name,
                 db_id=args.db_id,
                 db_secret_arn=args.db_secret_arn,
+                redirect_probe_path=args.redirect_probe_path,
                 include_disruptive=bool(args.include_disruptive),
             )
         except ValidationError as exc:

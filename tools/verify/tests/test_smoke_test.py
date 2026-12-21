@@ -21,6 +21,8 @@ from cloud_verify.smoke_test import (
     SmokeDependencies,
     TargetHealthSummary,
     TlsInfo,
+    build_container_imds_probe_command,
+    parse_container_imds_probe_output,
     run_smoke_suite,
 )
 
@@ -40,9 +42,11 @@ class FakeHttpClient:
             "referrer-policy": "strict-origin-when-cross-origin",
         }
     )
-    redirect_location: str = "https://webschool.example/wp-admin/"
+    redirect_location: str = "https://webschool.example/hello-world/"
     static_cache_hits: bool = True
+    home_responses: list[int] = field(default_factory=list)
     _seen_static_urls: set[str] = field(default_factory=set)
+    _home_call_index: int = 0
 
     def request(
         self,
@@ -75,7 +79,10 @@ class FakeHttpClient:
         if "/wp-admin/install.php" in url or "/wp-admin/%69nstall.php" in url:
             return HttpResponse(status_code=self.install_status_code, headers={})
 
-        if url == "https://webschool.example/wp-admin":
+        if url in (
+            "https://webschool.example/hello-world",
+            "https://webschool.example/custom-post",
+        ):
             return HttpResponse(
                 status_code=301,
                 headers={"location": self.redirect_location},
@@ -95,6 +102,13 @@ class FakeHttpClient:
             )
 
         if url == "https://webschool.example/":
+            if self.home_responses:
+                idx = min(self._home_call_index, len(self.home_responses) - 1)
+                self._home_call_index += 1
+                return HttpResponse(
+                    status_code=self.home_responses[idx],
+                    headers=dict(self.security_headers),
+                )
             return HttpResponse(status_code=200, headers=dict(self.security_headers))
 
         raise AssertionError(f"Unexpected URL in fake HTTP client: {url}")
@@ -153,8 +167,12 @@ class FakeAwsInspector:
     imds_hop_limit: int = 1
     container_imds_blocked: bool | None = True
     unhealthy_targets: int = 0
+    unhealthy_on_poll: int | None = None
+    replace_instance_on_poll: int | None = None
     rotation_called: bool = False
     failover_called: bool = False
+    _target_health_polls: int = 0
+    _asg_polls: int = 0
 
     def describe_db_instance(self, db_id: str) -> RdsInstanceInfo:
         return RdsInstanceInfo(
@@ -169,6 +187,13 @@ class FakeAwsInspector:
         )
 
     def describe_asg(self, asg_name: str) -> AsgInfo:
+        self._asg_polls += 1
+        instance_id = "i-0123456789abcdef0"
+        if (
+            self.replace_instance_on_poll is not None
+            and self._asg_polls >= self.replace_instance_on_poll
+        ):
+            instance_id = "i-0replacement99999"
         return AsgInfo(
             asg_name=asg_name,
             min_size=1,
@@ -177,7 +202,7 @@ class FakeAwsInspector:
             target_group_arns=["arn:aws:elasticloadbalancing:ap-southeast-3:111122223333:tg/app/1"],
             instances=[
                 Ec2InstanceInfo(
-                    instance_id="i-0123456789abcdef0",
+                    instance_id=instance_id,
                     lifecycle_state="InService",
                     key_name=None,
                     public_ip_address=None,
@@ -214,12 +239,19 @@ class FakeAwsInspector:
         ]
 
     def describe_target_health(self, target_group_arns: list[str]) -> list[TargetHealthSummary]:
+        self._target_health_polls += 1
+        unhealthy = self.unhealthy_targets
+        if (
+            self.unhealthy_on_poll is not None
+            and self._target_health_polls >= self.unhealthy_on_poll
+        ):
+            unhealthy = 1
         return [
             TargetHealthSummary(
                 target_group_arn=arn,
                 health_check_path="/license.txt",
-                healthy_count=1 if self.unhealthy_targets == 0 else 0,
-                unhealthy_count=self.unhealthy_targets,
+                healthy_count=1 if unhealthy == 0 else 0,
+                unhealthy_count=unhealthy,
             )
             for arn in target_group_arns
         ]
@@ -287,11 +319,13 @@ def test_smoke_suite_runs_all_14_checks_and_skips_disruptive_by_default() -> Non
 
 def test_smoke_suite_runs_disruptive_checks_when_flag_enabled() -> None:
     aws = FakeAwsInspector()
+    sleep_calls: list[float] = []
     deps = SmokeDependencies(
         http=FakeHttpClient(),
         tls=FakeTlsInspector(),
         dns=FakeDnsResolver(),
         aws=aws,
+        sleep=sleep_calls.append,
     )
     report = run_smoke_suite(make_config(include_disruptive=True), deps)
 
@@ -305,6 +339,7 @@ def test_smoke_suite_runs_disruptive_checks_when_flag_enabled() -> None:
     assert by_id["X14"].status == CheckStatus.PASS
     assert aws.rotation_called is True
     assert aws.failover_called is True
+    assert len(sleep_calls) >= 2
 
 
 def test_x3_fails_when_alb_answers_200_directly() -> None:
@@ -430,7 +465,7 @@ def test_x12_fails_when_installer_returns_200() -> None:
 
 def test_x13_fails_when_redirect_leaks_origin_domain() -> None:
     deps = SmokeDependencies(
-        http=FakeHttpClient(redirect_location="https://origin.webschool.example/wp-admin/"),
+        http=FakeHttpClient(redirect_location="https://origin.webschool.example/hello-world/"),
         tls=FakeTlsInspector(),
         dns=FakeDnsResolver(),
         aws=FakeAwsInspector(),
@@ -438,18 +473,128 @@ def test_x13_fails_when_redirect_leaks_origin_domain() -> None:
     report = run_smoke_suite(make_config(), deps)
     by_id = {c.check_id: c for c in report.checks}
     assert by_id["X13"].status == CheckStatus.FAIL
+    assert "origin.webschool.example" in by_id["X13"].message
+
+
+def test_x13_default_probe_path_is_wordpress_post_and_cli_override_works(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = SmokeConfig(domain="webschool.example", region="ap-southeast-3")
+    assert cfg.redirect_probe_path == "/hello-world"
+
+    deps = SmokeDependencies(
+        http=FakeHttpClient(redirect_location="https://webschool.example/custom-post/"),
+        tls=FakeTlsInspector(),
+        dns=FakeDnsResolver(),
+        aws=FakeAwsInspector(),
+    )
+    monkeypatch.setattr("cloud_verify.cli.build_smoke_dependencies", lambda _cfg: deps)
+    exit_code = main(
+        [
+            "smoke",
+            "--domain",
+            "webschool.example",
+            "--region",
+            "ap-southeast-3",
+            "--redirect-probe-path",
+            "/custom-post",
+            "--json",
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    x13 = next(c for c in payload["checks"] if c["check_id"] == "X13")
+    assert x13["status"] == "PASS"
+    assert x13["details"]["location"] == "https://webschool.example/custom-post/"
+
+
+def test_x10_imds_probe_command_targets_wordpress_container_and_handles_unknown() -> None:
+    cmd = build_container_imds_probe_command()
+    assert "docker inspect -f '{{.State.Running}}' wordpress" in cmd
+    assert "docker exec wordpress php -r" in cmd
+    assert "ancestor=wordpress" not in cmd
+
+    assert parse_container_imds_probe_output("Success", "BLOCKED\n") is True
+    assert parse_container_imds_probe_output("Success", "LEAKED\n") is False
+    assert parse_container_imds_probe_output("Success", "UNKNOWN:container_not_running\n") is None
+    assert parse_container_imds_probe_output("Success", "UNKNOWN:exec_failed\n") is None
+    assert parse_container_imds_probe_output("Failed", "BLOCKED\n") is None
+    assert parse_container_imds_probe_output("TimedOut", "") is None
+
+
+def test_x11_polls_across_transient_500_errors_until_site_recovers() -> None:
+    sleep_calls: list[float] = []
+    # X9 consumes first GET/HEAD on / with 200, then X11 sees 500, 500, 200
+    http = FakeHttpClient(home_responses=[200, 500, 500, 200])
+    deps = SmokeDependencies(
+        http=http,
+        tls=FakeTlsInspector(),
+        dns=FakeDnsResolver(),
+        aws=FakeAwsInspector(),
+        sleep=sleep_calls.append,
+    )
+    cfg = make_config(include_disruptive=True)
+    report = run_smoke_suite(cfg, deps)
+    by_id = {c.check_id: c for c in report.checks}
+    assert by_id["X11"].status == CheckStatus.PASS
+    assert by_id["X11"].details["attempts"] == 3
+    assert by_id["X11"].details["transient_failures"] == 2
+    assert len(sleep_calls) >= 3
+
+
+def test_x11_fails_when_site_never_recovers_within_poll_budget() -> None:
+    sleep_calls: list[float] = []
+    http = FakeHttpClient(home_responses=[200, 500, 500, 500])
+    deps = SmokeDependencies(
+        http=http,
+        tls=FakeTlsInspector(),
+        dns=FakeDnsResolver(),
+        aws=FakeAwsInspector(),
+        sleep=sleep_calls.append,
+    )
+    cfg = SmokeConfig(
+        domain="webschool.example",
+        region="ap-southeast-3",
+        db_secret_arn="arn:aws:secretsmanager:ap-southeast-3:111122223333:secret:rds-db",
+        include_disruptive=True,
+        rotation_poll_attempts=3,
+        rotation_poll_interval_seconds=5.0,
+    )
+    report = run_smoke_suite(cfg, deps)
+    by_id = {c.check_id: c for c in report.checks}
+    assert by_id["X11"].status == CheckStatus.FAIL
+    assert len(sleep_calls) == 3
 
 
 def test_x14_fails_when_targets_turn_unhealthy_during_failover() -> None:
+    sleep_calls: list[float] = []
     deps = SmokeDependencies(
         http=FakeHttpClient(),
         tls=FakeTlsInspector(),
         dns=FakeDnsResolver(),
-        aws=FakeAwsInspector(unhealthy_targets=1),
+        aws=FakeAwsInspector(unhealthy_on_poll=2),
+        sleep=sleep_calls.append,
     )
     report = run_smoke_suite(make_config(include_disruptive=True), deps)
     by_id = {c.check_id: c for c in report.checks}
     assert by_id["X14"].status == CheckStatus.FAIL
+    assert len(sleep_calls) >= 2
+
+
+def test_x14_fails_when_instance_is_replaced_during_failover() -> None:
+    sleep_calls: list[float] = []
+    # ASG polls: X5(1), X6(2), X7(3), X10(4), X14-before(5), X14-poll1(6), X14-poll2(7)
+    deps = SmokeDependencies(
+        http=FakeHttpClient(),
+        tls=FakeTlsInspector(),
+        dns=FakeDnsResolver(),
+        aws=FakeAwsInspector(replace_instance_on_poll=7),
+        sleep=sleep_calls.append,
+    )
+    report = run_smoke_suite(make_config(include_disruptive=True), deps)
+    by_id = {c.check_id: c for c in report.checks}
+    assert by_id["X14"].status == CheckStatus.FAIL
+    assert "replaced" in by_id["X14"].message.lower()
 
 
 def test_cli_smoke_uses_injected_dependencies_and_outputs_json(
