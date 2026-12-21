@@ -1,0 +1,141 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  terraform-static:
+    name: Terraform Static Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+
+      - name: Initialize Terraform (no backend)
+        run: terraform init -backend=false
+
+      - name: Validate Terraform configuration
+        run: terraform validate
+
+      - name: Set up TFLint
+        uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: latest
+          cache: true
+
+      - name: Initialize TFLint plugins
+        run: tflint --init
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Run TFLint across root and modules
+        run: tflint --recursive --config "$PWD/.tflint.hcl"
+
+      # astral-sh/setup-uv v10+ uses full version tags rather than moving @v10 tags.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: latest-known
+
+      - name: Run Checkov security scan
+        run: uvx --python 3.13 checkov --config-file .checkov.yml -d .
+
+  terraform-and-edge-tests:
+    name: Terraform & Edge Function Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - name: Initialize Terraform (no backend)
+        run: terraform init -backend=false
+
+      - name: Run Terraform test suites (demo & prod profiles)
+        run: terraform test
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Run CloudFront Function unit tests
+        run: node --test "tests/functions/*.test.cjs"
+
+  docker-integration:
+    name: Docker Integration Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - name: Initialize Terraform (no backend)
+        run: terraform init -backend=false
+
+      - name: Run 52-check Docker integration suite
+        run: bash tests/integration/run.sh
+
+  python-verification:
+    name: Python Verification Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # astral-sh/setup-uv v10+ uses full version tags rather than moving @v10 tags.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: latest-known
+          enable-cache: true
+          cache-dependency-glob: "tools/verify/pyproject.toml"
+
+      - name: Sync verification dependencies
+        run: uv sync --project tools/verify --group dev
+
+      - name: Lint Python verification suite (Ruff)
+        run: uv run --project tools/verify ruff check tools/verify
+
+      - name: Type-check Python verification suite (mypy --strict)
+        run: uv run --project tools/verify mypy --strict tools/verify/src tools/verify/tests
+
+      - name: Run Python verification unit tests (pytest)
+        run: uv run --project tools/verify pytest -v
+
+      - name: Validate demo and prod tfvars profiles
+        run: uv run --project tools/verify cloud-verify check-tfvars --demo envs/demo.tfvars --prod envs/prod.tfvars

@@ -1,0 +1,56 @@
+# Checkov configuration for wordpress-aws-terraform.
+# Usage from repository root:
+#   checkov --config-file .checkov.yml -d .
+#
+# Evaluates the production variable profile (envs/prod.tfvars) so that
+# production safety controls (CKV_AWS_150 ALB deletion protection and
+# CKV_AWS_293 RDS deletion protection) are actively enforced and NOT skipped.
+# Inline suppressions for static-analysis false positives remain next to each
+# resource in modules/ with explanations (see docs/full_report.md, section 7.2).
+
+directory:
+  - .
+
+framework:
+  - terraform
+
+skip-path:
+  - .terraform
+
+compact: true
+
+# Load production tfvars so Checkov resolves for_each/dynamic blocks cleanly
+# and verifies production deletion-protection settings (CKV_AWS_150, CKV_AWS_293).
+var-file:
+  - envs/prod.tfvars
+
+# Intentionally deferred architectural/cost trade-offs documented in
+# docs/full_report.md (section 7.2) and docs/evidence/checkov.txt.
+# Deletion-protection checks (CKV_AWS_150, CKV_AWS_293) are intentionally NOT
+# skipped here; disabling them in envs/prod.tfvars must fail CI.
+skip-check:
+  # --- WAF (deferred next step; origin cloaking via CloudFront prefix list + X-Origin-Verify header is active) ---
+  - CKV_AWS_68   # CloudFront WAFv2 WebACL: first next step; origin cloaking already blocks direct ALB access
+  - CKV2_AWS_47  # CloudFront WAFv2 Log4j AMR: depends on attaching a WAFv2 WebACL
+  - CKV2_AWS_28  # ALB WAFv2 WebACL: ALB accepts HTTPS only from CloudFront with X-Origin-Verify; WAF belongs at the edge
+
+  # --- Detective logging (deferred next steps; preventive SG/NACL/TLS controls are active) ---
+  - CKV_AWS_86   # CloudFront access logs: deferred next step with dedicated S3 log bucket and retention policy
+  - CKV_AWS_91   # ALB access logs: deferred next step with dedicated S3 log bucket and retention policy
+  - CKV2_AWS_11  # VPC Flow Logs: detective control with ongoing ingestion/storage cost; SGs and NACLs enforce boundaries
+  - CKV2_AWS_39  # Route 53 DNS query logging: detective control deferred to observability phase
+
+  # --- DNS & edge delivery trade-offs ---
+  - CKV2_AWS_38  # Route 53 DNSSEC: requires publishing a DS record at the real domain registrar; misconfiguration breaks resolution
+  - CKV_AWS_310  # CloudFront origin failover: requires a secondary origin (e.g., S3 maintenance page); deferred next step
+  - CKV_AWS_374  # CloudFront geo restriction: would block parents, alumni, and staff abroad; WAF rules are finer-grained
+
+  # --- Stateless NACL ephemeral return traffic ---
+  - CKV_AWS_231  # Public NACL ingress 1024-65535 includes port 3389: required for NAT Gateway return traffic; SGs allow only 443/80/3306
+
+  # --- RDS & Secrets Manager trade-offs ---
+  - CKV_AWS_118  # RDS Enhanced Monitoring: requires extra IAM role and ongoing cost; standard CloudWatch RDS metrics are enabled
+  - CKV_AWS_161  # RDS IAM database authentication: WordPress uses password auth via RDS-managed secret rotation and cannot mint 15-min IAM tokens
+  - CKV_AWS_158  # CloudWatch Log Group KMS CMK: CloudWatch Logs already encrypts at rest; CMK adds key policy and monthly cost
+  - CKV_AWS_149  # Secrets Manager KMS CMK (wordpress_keys): AWS-managed key already encrypts at rest; same cost/complexity trade-off
+  - CKV2_AWS_57  # Secrets Manager automatic rotation (wordpress_keys): requires custom Lambda and logs out all users; rotate manually via secret_string_wo_version (RDS master secret rotates weekly)
