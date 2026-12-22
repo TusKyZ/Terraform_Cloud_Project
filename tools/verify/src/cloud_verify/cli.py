@@ -70,7 +70,7 @@ def _build_parser() -> argparse.ArgumentParser:
     smoke_parser.add_argument(
         "--include-disruptive",
         action="store_true",
-        help="Enable disruptive checks (X6, X7, X11, X14)",
+        help="Enable disruptive checks (X11 rotation, X14 failover)",
     )
     smoke_parser.add_argument("--json", action="store_true", help="Emit JSON verification report")
 

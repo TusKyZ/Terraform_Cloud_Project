@@ -59,7 +59,7 @@ uv run --project tools/verify cloud-verify smoke \
   --json
 ```
 
-Disruptive checks (`X6` scale-out load, `X7` scale-in window, `X11` forced Secrets Manager rotation with bounded recovery polling, `X14` RDS Multi-AZ failover reboot with multi-interval target health & instance-stability polling) return `SKIP` with an explicit reason unless `--include-disruptive` is passed.
+Disruptive checks (`X11` forced Secrets Manager rotation, which waits until the new secret version is `AWSCURRENT` before polling the site and needs `secretsmanager:RotateSecret` plus `secretsmanager:DescribeSecret`; `X14` RDS Multi-AZ failover reboot with multi-interval target health & instance-stability polling) return `SKIP` with an explicit reason unless `--include-disruptive` is passed. `X6` and `X7` only read the scaling alarms and group sizes, so they run by default; the 30-minute load tests in [docs/full_report.md](../../docs/full_report.md) stay manual.
 
 ## Smoke Check Matrix (`X1`–`X14`)
 
@@ -70,12 +70,12 @@ Disruptive checks (`X6` scale-out load, `X7` scale-in window, `X11` forced Secre
 | `X3` | Direct ALB access times out (SG block) or returns `403` without `X-Origin-Verify` | No |
 | `X4` | RDS resolves only to private RFC1918 IP, refuses external TCP, `PubliclyAccessible=false` | No |
 | `X5` | Zero SSH key pairs, zero public IPs, zero port-22 SG ingress; SSM Session Manager `Online` | No |
-| `X6` | High-CPU (>80%, 30m) scale-out alarm & ASG `max_size >= 4` verification | Yes (`--include-disruptive`) |
-| `X7` | Low-CPU (<40%, 30m) scale-in alarm & ASG `min_size` verification | Yes (`--include-disruptive`) |
+| `X6` | High-CPU (>80%, 30m) scale-out alarm & ASG `max_size >= 4` are set (settings only; no load generated) | No |
+| `X7` | Low-CPU (<40%, 30m) scale-in alarm & ASG `min_size` are set (settings only; no load generated) | No |
 | `X8` | Static files cached (`X-Cache: Hit from cloudfront` on repeat; `Miss` on new `?ver=`) | No |
 | `X9` | HSTS, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` + TLS 1.2/1.3 | No |
-| `X10` | IMDSv2 `required` + hop limit `1` + `docker exec wordpress php -r` IMDSv2 probe blocked | No |
-| `X11` | Trigger RDS master password rotation & poll for HTTP `200` recovery without restart | Yes (`--include-disruptive`) |
+| `X10` | IMDSv2 `required` + hop limit `1` + `docker exec wordpress php -r` IMDSv2 probe blocked on every instance (an inconclusive probe fails) | No |
+| `X11` | Trigger RDS master password rotation, wait until the new secret version is `AWSCURRENT`, then poll for HTTP `200` | Yes (`--include-disruptive`) |
 | `X12` | `/wp-admin/install.php` and URL-encoded `/wp-admin/%69nstall.php` return `403` | No |
 | `X13` | Trailing-slash redirect on `--redirect-probe-path` (default `/hello-world`) stays on `https://<domain>` | No |
 | `X14` | RDS Multi-AZ failover reboot keeps `/license.txt` ALB targets healthy with zero instance replacements | Yes (`--include-disruptive`) |

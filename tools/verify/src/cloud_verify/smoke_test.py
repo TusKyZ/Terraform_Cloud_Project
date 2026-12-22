@@ -193,6 +193,10 @@ class AwsInspector(Protocol):
 
     def trigger_secret_rotation(self, secret_arn: str) -> str: ...
 
+    def secret_version_is_current(self, secret_arn: str, version_id: str) -> bool:
+        """True once version_id carries the AWSCURRENT stage, i.e. the rotation has finished."""
+        ...
+
     def reboot_db_with_failover(self, db_id: str) -> str: ...
 
 
@@ -602,6 +606,14 @@ class Boto3AwsInspector:
             raise AwsInspectionError(f"Failed to rotate secret {secret_arn}: {exc}") from exc
         return resp.get("VersionId", "unknown")
 
+    def secret_version_is_current(self, secret_arn: str, version_id: str) -> bool:
+        try:
+            resp = self._secrets.describe_secret(SecretId=secret_arn)
+        except (ClientError, BotoCoreError) as exc:
+            raise AwsInspectionError(f"Failed to describe secret {secret_arn}: {exc}") from exc
+        stages: list[str] = resp.get("VersionIdsToStages", {}).get(version_id, [])
+        return "AWSCURRENT" in stages
+
     def reboot_db_with_failover(self, db_id: str) -> str:
         try:
             resp = self._rds.reboot_db_instance(DBInstanceIdentifier=db_id, ForceFailover=True)
@@ -833,14 +845,7 @@ def _check_x5_no_ssh_ssm_online(config: SmokeConfig, deps: SmokeDependencies) ->
 
 
 def _check_x6_scale_up(config: SmokeConfig, deps: SmokeDependencies) -> CheckResult:
-    title = "Auto Scaling scales up under sustained CPU > 80% load"
-    if not config.include_disruptive:
-        return CheckResult(
-            check_id="X6",
-            title=title,
-            status=CheckStatus.SKIP,
-            message="Disruptive check (requires sustained >80% CPU load); re-run with --include-disruptive",
-        )
+    title = "Scale-out alarm (CPU > 80% for 30 min) and max size are set"
     if not config.asg_name:
         return CheckResult(
             check_id="X6",
@@ -878,19 +883,15 @@ def _check_x6_scale_up(config: SmokeConfig, deps: SmokeDependencies) -> CheckRes
         check_id="X6",
         title=title,
         status=CheckStatus.PASS,
-        message=f"Scale-out alarm {high_alarms[0].alarm_name!r} active for ASG max_size={asg.max_size}",
+        message=(
+            f"Scale-out alarm {high_alarms[0].alarm_name!r} is set and ASG max_size={asg.max_size} "
+            "(settings only; the 30-minute load test is manual)"
+        ),
     )
 
 
 def _check_x7_scale_down(config: SmokeConfig, deps: SmokeDependencies) -> CheckResult:
-    title = "Auto Scaling scales down after CPU drops below 40%"
-    if not config.include_disruptive:
-        return CheckResult(
-            check_id="X7",
-            title=title,
-            status=CheckStatus.SKIP,
-            message="Disruptive check (requires post-load scale-in window); re-run with --include-disruptive",
-        )
+    title = "Scale-in alarm (CPU < 40% for 30 min) and min size are set"
     if not config.asg_name:
         return CheckResult(
             check_id="X7",
@@ -928,7 +929,10 @@ def _check_x7_scale_down(config: SmokeConfig, deps: SmokeDependencies) -> CheckR
         check_id="X7",
         title=title,
         status=CheckStatus.PASS,
-        message=f"Scale-in alarm {low_alarms[0].alarm_name!r} active for ASG min_size={asg.min_size}",
+        message=(
+            f"Scale-in alarm {low_alarms[0].alarm_name!r} is set and ASG min_size={asg.min_size} "
+            "(settings only; the 30-minute load test is manual)"
+        ),
     )
 
 
@@ -1059,6 +1063,7 @@ def _check_x10_imds_container_isolation(config: SmokeConfig, deps: SmokeDependen
         )
 
     errors: list[str] = []
+    inconclusive: list[str] = []
     probed = 0
     for inst in in_service:
         if inst.http_tokens != "required":
@@ -1070,8 +1075,16 @@ def _check_x10_imds_container_isolation(config: SmokeConfig, deps: SmokeDependen
         probe_result = deps.aws.probe_container_imds_blocked(inst.instance_id)
         if probe_result is False:
             errors.append(f"Container on {inst.instance_id} successfully retrieved an IMDSv2 token")
-        elif probe_result is True:
+        elif probe_result is None:
+            inconclusive.append(inst.instance_id)
+        else:
             probed += 1
+
+    if inconclusive:
+        errors.append(
+            "Container IMDS probe inconclusive (SSM command or docker exec failed) on "
+            + ", ".join(inconclusive)
+        )
 
     if errors:
         return CheckResult(
@@ -1079,7 +1092,7 @@ def _check_x10_imds_container_isolation(config: SmokeConfig, deps: SmokeDependen
             title=title,
             status=CheckStatus.FAIL,
             message="; ".join(errors),
-            details={"errors": errors},
+            details={"errors": errors, "inconclusive": inconclusive},
         )
 
     return CheckResult(
@@ -1088,13 +1101,13 @@ def _check_x10_imds_container_isolation(config: SmokeConfig, deps: SmokeDependen
         status=CheckStatus.PASS,
         message=(
             f"All {len(in_service)} instances enforce IMDSv2 hop limit 1 "
-            f"(container IMDS probes confirmed blocked: {probed})"
+            f"and the container probe was blocked on all {probed}"
         ),
     )
 
 
 def _check_x11_password_rotation(config: SmokeConfig, deps: SmokeDependencies) -> CheckResult:
-    title = "RDS master password rotation recovers without container restart"
+    title = "Site serves pages after the RDS master password rotation finishes"
     if not config.include_disruptive:
         return CheckResult(
             check_id="X11",
@@ -1123,6 +1136,34 @@ def _check_x11_password_rotation(config: SmokeConfig, deps: SmokeDependencies) -
     except AwsInspectionError as exc:
         return CheckResult(check_id="X11", title=title, status=CheckStatus.FAIL, message=str(exc))
 
+    rotation_polls = 0
+    rotation_finished = False
+    while not rotation_finished and rotation_polls < config.rotation_poll_attempts:
+        rotation_polls += 1
+        deps.sleep(config.rotation_poll_interval_seconds)
+        try:
+            rotation_finished = deps.aws.secret_version_is_current(secret_arn, version_id)
+        except AwsInspectionError as exc:
+            return CheckResult(
+                check_id="X11",
+                title=title,
+                status=CheckStatus.FAIL,
+                message=str(exc),
+                details={"version_id": version_id, "rotation_polls": rotation_polls},
+            )
+
+    if not rotation_finished:
+        return CheckResult(
+            check_id="X11",
+            title=title,
+            status=CheckStatus.FAIL,
+            message=(
+                f"Rotation {version_id} did not finish (new version not AWSCURRENT) "
+                f"within {config.rotation_poll_attempts} polls; the site was not tested"
+            ),
+            details={"version_id": version_id, "rotation_polls": rotation_polls},
+        )
+
     transient_failures = 0
     last_error = "no response observed"
     url = f"https://{config.domain}/"
@@ -1147,11 +1188,12 @@ def _check_x11_password_rotation(config: SmokeConfig, deps: SmokeDependencies) -
                 title=title,
                 status=CheckStatus.PASS,
                 message=(
-                    f"Triggered secret rotation ({version_id}) and confirmed HTTP 200 recovery "
+                    f"Rotation {version_id} finished after {rotation_polls} poll(s); site returned HTTP 200 "
                     f"on poll {attempt}/{config.rotation_poll_attempts}"
                 ),
                 details={
                     "version_id": version_id,
+                    "rotation_polls": rotation_polls,
                     "attempts": attempt,
                     "transient_failures": transient_failures,
                 },
@@ -1169,6 +1211,7 @@ def _check_x11_password_rotation(config: SmokeConfig, deps: SmokeDependencies) -
         ),
         details={
             "version_id": version_id,
+            "rotation_polls": rotation_polls,
             "attempts": config.rotation_poll_attempts,
             "transient_failures": transient_failures,
         },

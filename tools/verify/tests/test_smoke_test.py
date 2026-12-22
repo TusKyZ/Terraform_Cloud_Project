@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+import boto3
 import pytest
+from botocore.stub import Stubber
 from pydantic import ValidationError
 
 from cloud_verify.cli import main
 from cloud_verify.models import CheckStatus, SmokeConfig
 from cloud_verify.smoke_test import (
     AsgInfo,
+    AwsInspectionError,
+    Boto3AwsInspector,
     CloudFrontDistributionInfo,
     Ec2InstanceInfo,
     HttpRequestError,
@@ -45,6 +49,7 @@ class FakeHttpClient:
     redirect_location: str = "https://webschool.example/hello-world/"
     static_cache_hits: bool = True
     home_responses: list[int] = field(default_factory=list)
+    events: list[str] | None = None
     _seen_static_urls: set[str] = field(default_factory=set)
     _home_call_index: int = 0
 
@@ -102,6 +107,8 @@ class FakeHttpClient:
             )
 
         if url == "https://webschool.example/":
+            if self.events is not None:
+                self.events.append("GET /")
             if self.home_responses:
                 idx = min(self._home_call_index, len(self.home_responses) - 1)
                 self._home_call_index += 1
@@ -170,6 +177,9 @@ class FakeAwsInspector:
     unhealthy_on_poll: int | None = None
     replace_instance_on_poll: int | None = None
     rotation_called: bool = False
+    rotation_completes_on_poll: int | None = 1
+    events: list[str] | None = None
+    _rotation_polls: int = 0
     failover_called: bool = False
     _target_health_polls: int = 0
     _asg_polls: int = 0
@@ -271,7 +281,19 @@ class FakeAwsInspector:
 
     def trigger_secret_rotation(self, secret_arn: str) -> str:
         self.rotation_called = True
+        if self.events is not None:
+            self.events.append("rotate")
         return f"version-rotated-{secret_arn[-6:]}"
+
+    def secret_version_is_current(self, secret_arn: str, version_id: str) -> bool:
+        _ = (secret_arn, version_id)
+        self._rotation_polls += 1
+        if self.events is not None:
+            self.events.append("rotation-poll")
+        return (
+            self.rotation_completes_on_poll is not None
+            and self._rotation_polls >= self.rotation_completes_on_poll
+        )
 
     def reboot_db_with_failover(self, db_id: str) -> str:
         self.failover_called = True
@@ -306,11 +328,11 @@ def test_smoke_suite_runs_all_14_checks_and_skips_disruptive_by_default() -> Non
     assert report.ok is True
     assert report.failed == 0
 
-    for check_id in ("X6", "X7", "X11", "X14"):
+    for check_id in ("X11", "X14"):
         assert by_id[check_id].status == CheckStatus.SKIP
         assert "--include-disruptive" in by_id[check_id].message
 
-    for check_id in ("X1", "X2", "X3", "X4", "X5", "X8", "X9", "X10", "X12", "X13"):
+    for check_id in ("X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8", "X9", "X10", "X12", "X13"):
         assert by_id[check_id].status == CheckStatus.PASS
 
     assert aws.rotation_called is False
@@ -563,7 +585,7 @@ def test_x11_fails_when_site_never_recovers_within_poll_budget() -> None:
     report = run_smoke_suite(cfg, deps)
     by_id = {c.check_id: c for c in report.checks}
     assert by_id["X11"].status == CheckStatus.FAIL
-    assert len(sleep_calls) == 3
+    assert len(sleep_calls) == 4
 
 
 def test_x14_fails_when_targets_turn_unhealthy_during_failover() -> None:
@@ -643,3 +665,112 @@ def test_cli_smoke_rejects_invalid_domain_cleanly(capsys: pytest.CaptureFixture[
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
     assert payload["checks"][0]["check_id"] == "smoke.config"
+
+
+def test_x6_and_x7_say_they_check_settings_not_load() -> None:
+    deps = SmokeDependencies(
+        http=FakeHttpClient(),
+        tls=FakeTlsInspector(),
+        dns=FakeDnsResolver(),
+        aws=FakeAwsInspector(),
+    )
+    report = run_smoke_suite(make_config(), deps)
+    by_id = {c.check_id: c for c in report.checks}
+    for check_id in ("X6", "X7"):
+        assert by_id[check_id].status == CheckStatus.PASS
+        assert "load" not in by_id[check_id].title.lower()
+        assert "settings only" in by_id[check_id].message
+
+
+def test_x10_fails_when_container_probe_is_inconclusive() -> None:
+    deps = SmokeDependencies(
+        http=FakeHttpClient(),
+        tls=FakeTlsInspector(),
+        dns=FakeDnsResolver(),
+        aws=FakeAwsInspector(container_imds_blocked=None),
+    )
+    report = run_smoke_suite(make_config(), deps)
+    by_id = {c.check_id: c for c in report.checks}
+    assert by_id["X10"].status == CheckStatus.FAIL
+    assert "inconclusive" in by_id["X10"].message
+    assert by_id["X10"].details["inconclusive"] == ["i-0123456789abcdef0"]
+
+
+def test_x11_waits_until_new_password_is_current_before_polling_site() -> None:
+    events: list[str] = []
+    aws = FakeAwsInspector(rotation_completes_on_poll=3, events=events)
+    deps = SmokeDependencies(
+        http=FakeHttpClient(events=events),
+        tls=FakeTlsInspector(),
+        dns=FakeDnsResolver(),
+        aws=aws,
+        sleep=lambda _seconds: None,
+    )
+    report = run_smoke_suite(make_config(include_disruptive=True), deps)
+    by_id = {c.check_id: c for c in report.checks}
+    after_rotation = events[events.index("rotate") + 1 :]
+    assert after_rotation == ["rotation-poll", "rotation-poll", "rotation-poll", "GET /"]
+    assert by_id["X11"].status == CheckStatus.PASS
+    assert by_id["X11"].details["rotation_polls"] == 3
+
+
+def test_x11_fails_without_testing_site_when_rotation_never_finishes() -> None:
+    events: list[str] = []
+    aws = FakeAwsInspector(rotation_completes_on_poll=None, events=events)
+    deps = SmokeDependencies(
+        http=FakeHttpClient(events=events),
+        tls=FakeTlsInspector(),
+        dns=FakeDnsResolver(),
+        aws=aws,
+        sleep=lambda _seconds: None,
+    )
+    cfg = SmokeConfig(
+        domain="webschool.example",
+        region="ap-southeast-3",
+        db_secret_arn="arn:aws:secretsmanager:ap-southeast-3:111122223333:secret:rds-db",
+        include_disruptive=True,
+        rotation_poll_attempts=4,
+    )
+    report = run_smoke_suite(cfg, deps)
+    by_id = {c.check_id: c for c in report.checks}
+    assert by_id["X11"].status == CheckStatus.FAIL
+    assert "did not finish" in by_id["X11"].message
+    assert events[events.index("rotate") + 1 :] == ["rotation-poll"] * 4
+
+
+def test_boto3_secret_version_is_current_needs_awscurrent_on_that_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fake credentials in a throwaway default session: no real account is ever used,
+    # and botocore skips its slow EC2 metadata credential lookup.
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
+    arn = "arn:aws:secretsmanager:ap-southeast-3:111122223333:secret:rds-db"
+    old_version = "a1b2c3d4-5678-90ab-cdef-EXAMPLE11111"
+    new_version = "a1b2c3d4-5678-90ab-cdef-EXAMPLE22222"
+    inspector = Boto3AwsInspector(region="ap-southeast-3")
+    stubber = Stubber(inspector._secrets)
+    stubber.add_response(
+        "describe_secret",
+        {"VersionIdsToStages": {old_version: ["AWSCURRENT"], new_version: ["AWSPENDING"]}},
+        {"SecretId": arn},
+    )
+    stubber.add_response(
+        "describe_secret",
+        {"VersionIdsToStages": {old_version: ["AWSPREVIOUS"], new_version: ["AWSCURRENT"]}},
+        {"SecretId": arn},
+    )
+    stubber.add_client_error(
+        "describe_secret",
+        service_error_code="AccessDeniedException",
+        expected_params={"SecretId": arn},
+    )
+    with stubber:
+        assert inspector.secret_version_is_current(arn, new_version) is False
+        assert inspector.secret_version_is_current(arn, new_version) is True
+        with pytest.raises(AwsInspectionError, match="Failed to describe secret"):
+            inspector.secret_version_is_current(arn, new_version)
+    stubber.assert_no_pending_responses()
